@@ -166,11 +166,11 @@ function cloudStore({ F, fs }, space) {
   };
 }
 
-let store, unsubTrips, unsubTrip, syncMsg = '';
+let store, unsubTrips, unsubTrip, watchingId = null, syncMsg = '';
 function setSync(cls, msg) { const el = $('#sync'); el.className = 'sync ' + cls; el.title = msg; syncMsg = msg; renderSettings(); }
 
 async function connect() {
-  unsubTrips?.(); unsubTrip?.(); unsubTrip = null;
+  unsubTrips?.(); unsubTrip?.(); unsubTrip = null; watchingId = null;
   store = null;
   if (settings.firebase && settings.space) {
     try {
@@ -192,7 +192,8 @@ async function connect() {
     S.ready = true;
     S.trips = trips.sort((a, b) => (a.startDate || '9').localeCompare(b.startDate || '9') || (a.createdAt || 0) - (b.createdAt || 0));
     if (!S.trips.some((t) => t.id === S.tripId)) selectTrip(S.trips[0]?.id || null);
-    else { renderHeader(); renderTrips(); renderPlan(); }
+    else if (watchingId !== S.tripId) selectTrip(S.tripId);
+    else { renderHeader(); renderData(); }
   });
 }
 const put = (kind, o) => store.save(kind, S.tripId, o).catch((e) => toast('저장 실패: ' + e.message));
@@ -211,7 +212,7 @@ function defaultDay(t) {
 }
 function selectTrip(id) {
   S.tripId = id; LS.set('tp_trip', id);
-  unsubTrip?.(); unsubTrip = null;
+  unsubTrip?.(); unsubTrip = null; watchingId = id;
   S.items = []; S.stops = []; S.expenses = []; S.results = [];
   S.day = defaultDay(trip());
   renderAll();
