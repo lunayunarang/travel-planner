@@ -190,3 +190,5 @@ body.gated .tabbar{display:none}
 .cap-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .cap-chips .chip{min-height:36px;padding:6px 12px;font-size:13px}
 .capture .hint{margin:6px 0 0}
+#errbar{position:fixed;left:8px;right:8px;bottom:calc(var(--bot) + 8px);z-index:70;background:#b91c1c;color:#fff;font-size:13px;padding:10px 12px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+#errbar[hidden]{display:none}

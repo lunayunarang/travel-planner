@@ -1,4 +1,5 @@
-import { makeSample } from './sample.js';
+import { makeSample } from './sample.js?v=5';
+const APP_VERSION = '5 (2026-12-17)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -570,7 +571,8 @@ function renderSettings() {
     <p class="hint">설정 방법은 함께 드린 <b>설정가이드.md</b>에 있어요. Firebase 없이도 이 기기에서는 모두 동작해요.</p>${settings.syncOff ? '<p class="hint">⚠️ 동기화를 꺼 둔 상태예요. 저장하고 연결을 누르면 다시 켜져요.</p>' : ''}</details>
     <details class="panel"><summary>📦 데이터 가져오기</summary>
       <p class="hint">‘백업’으로 저장해 둔 여행을 붙여넣어 복원하거나, 사용법을 익힐 수 있는 예시 여행(개인정보 없음)을 불러올 수 있어요.</p>
-      <div class="links"><button class="btn" data-act="sample">예시 여행 불러오기</button><button class="btn" data-act="trip-import">백업 붙여넣기</button></div></details>`;
+      <div class="links"><button class="btn" data-act="sample">예시 여행 불러오기</button><button class="btn" data-act="trip-import">백업 붙여넣기</button></div></details>
+    <p class="hint" style="text-align:center">앱 버전 ${APP_VERSION}</p>`;
 }
 
 /* ───────── 시트(폼) ───────── */
