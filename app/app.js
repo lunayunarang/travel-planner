@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=5';
-const APP_VERSION = '5 (2026-12-17)';
+import { makeSample } from './sample.js?v=6';
+const APP_VERSION = '6 (2026-12-17)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -52,12 +52,13 @@ const STOP_CATS = { ...CATS, move: { label: '이동', icon: '🚇', color: '#089
 const STATUS = ['후보', '확정', '제외'];
 const EXTRA = {
   flight: [['route', '구간', 'ICN → NRT'], ['outbound', '가는편', '편명 · 출발 → 도착 시각'], ['inbound', '오는편', '편명 · 출발 → 도착 시각'], ['detail', '조건', '위탁수하물 23kg 포함']],
-  stay: [['detail', '객실·조건', '트윈룸 · 3/2까지 무료취소'], ['checkin', '체크인', '15:00~22:00']],
+  stay: [['room', '객실', '스탠다드 트윈룸', 1], ['size', '크기', '28㎡', 0], ['beds', '침대', '싱글침대 2개', 0], ['amenities', '옵션', '세탁기 · 간이주방 · 욕조', 1],
+    ['cancel', '취소 조건', '3/2 전 무료 취소', 1], ['checkin', '체크인·아웃', '15:00~22:00 · 아웃 11:00', 1], ['detail', '기타 조건', '조식 불포함 · 청소비 별도', 1]],
   food: [['hours', '영업시간', '11:00~22:00 (월 휴무)'], ['detail', '메뉴·특징', '츠케멘, 예약 필수']],
   activity: [['hours', '운영시간', '10:00~20:00'], ['detail', '예약·티켓', '온라인 예매 · 1인 2,500엔']],
   cafe: [['hours', '영업시간', '08:00~18:00'], ['detail', '특징', '스페셜티 · 모닝세트']],
 };
-const FACT_LABEL = { route: '구간', outbound: '가는편', inbound: '오는편', detail: '정보', checkin: '체크인', hours: '영업' };
+const FACT_LABEL = { route: '구간', outbound: '가는편', inbound: '오는편', detail: '정보', checkin: '체크인', hours: '영업', cancel: '취소' };
 
 /* ───────── 설정 ───────── */
 const CFG = window.TRAVEL_CONFIG || {};
@@ -431,7 +432,17 @@ function renderResults() {
       <button class="btn sm ${saved ? '' : 'primary'}" data-act="save-result" data-i="${i}" ${saved ? 'disabled' : ''}>${saved ? '저장됨' : '+ 저장'}</button></div>`;
   }).join('');
 }
+function stayRows(o) {
+  const extra = [o.beds, o.amenities].filter(Boolean).join(' · ');
+  const room = [o.room, o.size].filter(Boolean).join(' ') + (extra ? (o.room || o.size ? ` (${extra})` : extra) : '');
+  const cc = /불가|non/i.test(o.cancel || '') ? 'no' : /무료|free/i.test(o.cancel || '') ? 'ok' : '';
+  return [room && `<li><span>객실</span>${esc(room)}</li>`,
+    o.cancel && `<li><span>취소</span><b class="cancel ${cc}">${esc(o.cancel)}</b></li>`,
+    o.checkin && `<li><span>체크인</span>${esc(o.checkin)}</li>`,
+    o.detail && `<li><span>정보</span>${esc(o.detail)}</li>`].filter(Boolean).join('');
+}
 function factRows(o) {
+  if (o.cat === 'stay') return stayRows(o);
   return ['route', 'outbound', 'inbound', 'checkin', 'hours', 'detail'].filter((k) => o[k]).map((k) => `<li><span>${FACT_LABEL[k]}</span>${esc(o[k])}</li>`).join('');
 }
 function itemCard(o, { compact = false } = {}) {
@@ -643,7 +654,7 @@ const CUR_WORDS = { KRW: '원', JPY: '엔', USD: '달러', EUR: '유로', CNY: '
 const NUM = '(\\d{1,3}(?:[,.]\\d{3})+|\\d+)(?:\\.(\\d{1,2}))?';
 const PRICE_RX = [
   [new RegExp(`(?:₩|￦|KRW)\\s?${NUM}`, 'gi'), 'KRW'],
-  [new RegExp(`(?:\\bW+|\\\\+)\\s?(\\d{1,3}(?:,\\d{3})+)`, 'g'), 'KRW'], // OCR이 ₩를 W·WW·\\로 읽는 경우
+  [new RegExp(`(?:\\bM?W+|\\\\+)\\s?(\\d{1,3}(?:,\\d{3})+)`, 'g'), 'KRW'], // OCR이 ₩를 W·WW·\\로 읽는 경우
   [new RegExp(`${NUM}\\s?원`, 'g'), 'KRW', true],
   [new RegExp(`(?:¥|￥|JPY)\\s?${NUM}`, 'gi'), 'JPY'],
   [new RegExp(`${NUM}\\s?(?:엔|円)`, 'g'), 'JPY', true],
@@ -660,7 +671,7 @@ function findPrices(text) {
   const lines = String(text).replace(/\r/g, '').split('\n').map((l) => l.replace(/(?<=\d)[Oo]|[Oo](?=\d)/g, '0').replace(/\s+/g, ' ').trim()).filter(Boolean);
   lines.forEach((line, li) => {
     const before = out.length;
-    for (const [rx, cur0, numFirst] of [...PRICE_RX, [/(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?![\d,])/g, 'GUESS']]) {
+    for (const [rx, cur0, numFirst] of [...PRICE_RX, [/(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?![\d,]|\s?(?:개|건|명|reviews?|件))/gi, 'GUESS']]) {
       if (cur0 === 'GUESS' && out.length > before) break;
       rx.lastIndex = 0;
       for (const m of line.matchAll(rx)) {
@@ -673,14 +684,15 @@ function findPrices(text) {
         const key = cur + amount;
         if (seen.has(key)) continue;
         seen.add(key);
-        const ctx = [lines[li - 1], line].filter(Boolean).join(' ');
-        const tag = /1\s?박|박당|per night|\/\s?night|1泊/i.test(ctx) ? '1박' : /1\s?인|인당|per person|1名/i.test(ctx) ? '1인' : /총|합계|total|税込|세금\s?포함/i.test(ctx) ? '총액' : '';
+        const ctx = [lines[li - 1], line].filter(Boolean).join(' '), ctx2 = [line, lines[li + 1]].filter(Boolean).join(' ');
+        const tag = /1\s?박|박당|per night|\/\s?night|1泊/i.test(ctx) ? '1박' : /1\s?인|인당|per person|1名/i.test(ctx) ? '1인' : /총|합계|total|税込|세금\s?(?:및\s?요금\s?)?포함/i.test(ctx2) || /총|합계|total/i.test(ctx) ? '총액' : '';
         if (guess && amount < 1000) continue;
         out.push({ cur, amount, tag, guess, line: line.slice(0, 60) });
       }
     }
   });
-  return out.slice(0, 12);
+  const sure = new Set(out.filter((p) => !p.guess).map((p) => p.amount));
+  return out.filter((p) => !p.guess || !sure.has(p.amount)).slice(0, 12);
 }
 function findNames(text) {
   const bad = /^(검색|예약|로그인|홈|메뉴|필터|정렬|지도|객실|가격|총|세금|무료|취소|체크|리뷰|평점|후기|사진|공유|저장|더\s?보기|Booking|Agoda|Google|www\.|https?:)/i;
@@ -709,9 +721,84 @@ function findLinkInfo(text) {
     if (place) info.name = decodeURIComponent(place.replace(/\+/g, ' '));
     const ci = q.get('checkin') || q.get('checkIn') || q.get('check_in'), co = q.get('checkout') || q.get('checkOut') || q.get('check_out');
     if (ci) info.dates = `${ci}${co ? ' ~ ' + co : ''}`;
+    const nights = ci && co ? Math.round((parseD(co) - parseD(ci)) / 864e5) : Number(q.get('los') || 0);
+    if (nights > 0) info.nights = nights;
+    const ad = Number(q.get('group_adults') || q.get('adults') || 0);
+    if (ad > 0) info.guests = ad;
   } catch {}
   return info;
 }
+/* 숙소 화면(객실·취소·체크인 정보) 요약 */
+const EN_MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+function findDate(str) {
+  let m;
+  if ((m = str.match(/(?:(\d{4})\s?년\s?)?(\d{1,2})\s?월\s?(\d{1,2})\s?일/))) return `${+m[2]}/${+m[3]}`;
+  if ((m = str.match(/(\d{4})\s?[-./]\s?(\d{1,2})\s?[-./]\s?(\d{1,2})/))) return `${+m[2]}/${+m[3]}`;
+  if ((m = str.match(/(\d{1,2})\s?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*/i))) return `${EN_MON[m[2].toLowerCase()]}/${+m[1]}`;
+  if ((m = str.match(/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s?(\d{1,2})\b/i))) return `${EN_MON[m[1].toLowerCase()]}/${+m[2]}`;
+  if ((m = str.match(/(?<![\d/])(\d{1,2})\/(\d{1,2})(?![\d/])/))) return `${+m[1]}/${+m[2]}`;
+  return '';
+}
+const BED_KO = { single: '싱글', double: '더블', queen: '퀸', king: '킹', twin: '트윈', sofa: '소파', bunk: '2층', 'large double': '라지 더블', 'extra-large double': '엑스트라 라지 더블' };
+const AMENITIES = [
+  ['세탁기', /세탁기|washing machine|washer|洗濯機/i], ['건조기', /건조기|dryer|乾燥機/i],
+  ['간이주방', /간이\s?주방|kitchenette|ミニキッチン/i], ['주방', /(?<!간이\s?)주방|(?<!mini\s?)kitchen(?!ette)|キッチン/i],
+  ['전자레인지', /전자\s?레인지|microwave|電子レンジ/i], ['냉장고', /냉장고|refrigerator|fridge|冷蔵庫/i],
+  ['욕조', /욕조|bathtub|bath tub|バスタブ|浴槽/i], ['전용 욕실', /전용\s?욕실|private bathroom/i], ['공용 욕실', /공용\s?욕실|shared bathroom/i],
+  ['조식 포함', /조식\s?(?:포함|제공)|breakfast included|朝食付/i], ['에어컨', /에어컨|냉방|air[- ]?condition/i],
+  ['무료 Wi-Fi', /와이파이|wi-?fi|무선\s?인터넷/i], ['발코니', /발코니|balcony|バルコニー/i], ['전망', /(?:시티|도시|바다|산|강)\s?(?:전망|뷰)|city view|sea view|ocean view/i],
+  ['금연', /금연|non-?smoking|禁煙/i], ['주차', /주차|parking|駐車/i], ['엘리베이터', /엘리베이터|elevator|lift\b/i],
+  ['전기포트', /전기\s?포트|전기\s?주전자|kettle|電気ケトル/i], ['헤어드라이어', /헤어\s?드라이어|hair\s?dryer|ドライヤー/i],
+];
+function findStayInfo(text) {
+  const raw = String(text).replace(/\r/g, '');
+  const lines = raw.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const all = lines.join('\n'), info = {};
+  // 크기
+  let m = all.match(/(\d{1,3}(?:[.,]\d)?)\s?(?:㎡|m²|m2\b|m\^2|㎥|제곱\s?미터|平米|平方メートル|sq\.?\s?m)/i);
+  if (m) info.size = `${m[1].replace(',', '.')}㎡`;
+  // 침대
+  const beds = [];
+  for (const b of all.matchAll(/(엑스트라\s?라지\s?더블|라지\s?더블|세미\s?더블|슈퍼\s?킹|싱글|더블|퀸|킹|트윈|소파|2층|이층)\s?(?:사이즈\s?)?(?:침대|베드)(?:\s?(\d)\s?(?:개|게|7[H4|]))?/g)) beds.push(`${b[1].replace(/\s/g, ' ')}침대${b[2] ? ` ${b[2]}개` : ''}`.replace('이층', '2층'));
+  for (const b of all.matchAll(/(?:침대|베드)\s?(\d+)\s?개\s?\(?\s?(싱글|더블|퀸|킹)/g)) beds.push(`${b[2]}침대 ${b[1]}개`);
+  for (const b of all.matchAll(/(\d+)\s?(?:x\s?)?(extra-large double|large double|single|double|queen|king|twin|sofa|bunk)\s?beds?/gi)) beds.push(`${BED_KO[b[2].toLowerCase()]}침대 ${b[1]}개`);
+  const bedSet = [...new Set(beds)];
+  if (bedSet.length) info.beds = bedSet.filter((b) => !bedSet.some((o) => o !== b && o.startsWith(b))).slice(0, 3).join(' + ');
+  // 객실 이름
+  const roomWord = /(룸|객실|스위트|스튜디오|아파트|도미토리|room|suite|studio|apartment|dormitory|ツイン|ダブル|シングル)/i;
+  const roomBad = /선택|예약|남음|최저|요금|가격|취소|크기|정보|보기|필터|정렬|이용|시설|서비스|후기|객실\s?\d|\d\s?객실|₩|원\b|\d{2,}[,.]\d{3}/i;
+  const rooms = lines.filter((l) => l.length >= 4 && l.length <= 40 && roomWord.test(l) && !roomBad.test(l));
+  const goodRoom = rooms.find((l) => /스탠다드|디럭스|슈페리어|이코노미|트윈|더블|싱글|패밀리|트리플|쿼드|이그제큐티브|프리미엄|standard|deluxe|superior|economy|twin|double|single|family|triple|executive|premium/i.test(l)) || rooms[0];
+  if (goodRoom) info.room = goodRoom.replace(/\s?[-–·:]\s?$/, '').replace(/\s?\d{1,3}(?:[.,]\d)?\s?(?:㎡|m²|m2)\s?/i, ' ').trim();
+  // 옵션
+  const am = AMENITIES.filter(([, rx]) => rx.test(all)).map(([k]) => k);
+  if (am.includes('간이주방')) am.splice(am.indexOf('주방'), am.includes('주방') ? 1 : 0);
+  if (am.length) info.amenities = am.slice(0, 8).join(' · ');
+  // 취소 조건
+  const nonRef = lines.find((l) => /환불\s?불가|non-?refundable|返金不可|취소\s?불가/i.test(l));
+  const freeIdx = lines.findIndex((l) => /무료\s?취소|free cancell?ation|無料キャンセル|취소\s?무료/i.test(l));
+  if (freeIdx >= 0) {
+    const ctx = lines.slice(freeIdx, freeIdx + 2).join(' ');
+    const d = findDate(ctx);
+    info.cancel = d ? `${d} 전 무료 취소` : '무료 취소';
+  } else if (nonRef) info.cancel = '환불 불가';
+  if (/선결제\s?(?:필요\s?)?없|결제\s?없음|no prepayment|pay at the property|현장\s?결제|숙소에서\s?결제/i.test(all)) info.cancel = [info.cancel, '선결제 없음'].filter(Boolean).join(' · ');
+  if (freeIdx >= 0 && nonRef && !/무료/.test(nonRef)) info.cancel += ' (환불불가 요금도 있음)';
+  // 체크인·아웃
+  const T = '(\\d{1,2}[:：]\\d{2})';
+  const ci = all.match(new RegExp(`(?:체크인|check-?in|チェックイン)[^\\d\\n]{0,12}${T}(?:[^\\d\\n]{0,6}${T})?`, 'i'));
+  const co = all.match(new RegExp(`(?:체크아웃|check-?out|チェックアウト)[^\\d\\n]{0,12}${T}`, 'i'));
+  const tt = (x) => x.replace('：', ':').padStart(5, '0');
+  if (ci || co) info.checkin = [ci && `${tt(ci[1])}${ci[2] ? '~' + tt(ci[2]) : '~'}`, co && `아웃 ${tt(co[1])}`].filter(Boolean).join(' · ');
+  // 평점·박수·인원
+  m = all.match(/(?:평점|후기\s?점수|이용\s?후기|review score|rated|scored)\D{0,6}(10(?:[.,]0)?|\d[.,]\d)\b/i) || all.match(/\b(10(?:[.,]0)?|\d[.,]\d)\s?(?:최고|매우\s?훌륭|훌륭|우수|매우\s?좋음|좋음|exceptional|superb|fabulous|wonderful|excellent|very good|good)(?![a-z])/i);
+  if (m) info.rating = m[1].replace(',', '.');
+  const ns = [...all.matchAll(/(\d{1,2})\s?(?:박(?!\s?당)|nights?\b)/gi)].map((x) => +x[1]).filter((n) => n > 0 && n < 60);
+  if (ns.length) info.nights = Math.max(...ns);
+  m = all.match(/성인\s?(\d{1,2})\s?명|(\d{1,2})\s?adults?|(\d{1,2})\s?명\s?투숙/i); if (m) info.guests = +(m[1] || m[2] || m[3]);
+  return info;
+}
+const STAY_KEYS = [['room', '객실'], ['size', '크기'], ['beds', '침대'], ['amenities', '옵션'], ['cancel', '취소'], ['checkin', '체크인'], ['rating', '평점']];
 const fmtPrice = (p) => `${fmtN(p.amount)}${CUR_WORDS[p.cur] || ' ' + p.cur}${p.tag ? ` (${p.tag})` : ''}`;
 const chipPrice = (p) => fmtPrice(p) + (p.guess ? ' ?' : '');
 
@@ -729,29 +816,49 @@ function ocrWorker() {
 async function readImage(file, onProg) {
   ocrProgress = onProg;
   const w = await ocrWorker();
-  const { data } = await w.recognize(file);
-  return data.text || '';
+  const texts = [(await w.recognize(file)).data.text || ''];
+  // 글씨 크기에 따라 잘못 읽는 글자가 달라서, 폭 1000px로 바꾼 사본도 한 번 더 읽어 합칩니다.
+  try {
+    const bmp = await createImageBitmap(file);
+    if (Math.abs(bmp.width - 1000) > 150) {
+      const k = 1000 / bmp.width, c = document.createElement('canvas');
+      c.width = 1000; c.height = Math.round(bmp.height * k);
+      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height);
+      texts.push((await w.recognize(c)).data.text || '');
+    }
+  } catch {}
+  return texts.join('\n');
 }
 function captureBox(kind) {
   return `<div class="fld full capture"><span>${kind === 'expense' ? '영수증·결제 화면에서 금액 읽기' : '검색한 화면에서 가격·이름 가져오기'}</span>
-    <div class="row"><label class="btn dark">📸 스크린샷 읽기<input type="file" accept="image/*" class="cap-file" hidden></label>
+    <div class="row"><label class="btn dark">📸 스크린샷 읽기<input type="file" accept="image/*" class="cap-file" multiple hidden></label>
       <button type="button" class="btn cap-paste">📋 복사한 글·링크 붙여넣기</button></div>
     <textarea class="cap-text" rows="3" hidden placeholder="예약 사이트에서 복사한 글이나 링크를 여기에 붙여넣으세요"></textarea>
+    ${kind === 'stay' ? '<p class="hint cap-tip">숙소 페이지의 <b>객실 정보·취소 정책·체크인 시간</b> 부분을 2~3장 캡처해서 한 번에 골라 주세요. 여러 번 나눠 올려도 합쳐서 읽어요.</p>' : ''}
     <div class="cap-out"></div></div>`;
 }
 // 화면에 후보를 보여주고, 누르면 칸을 채움. hooks: { price(p), name(s), flight(s), link(info) }
 function bindCapture(f, hooks) {
   const out = $('.cap-out', f), ta = $('.cap-text', f);
+  let shots = '';
   const show = (text, src) => {
+    const stay = hooks.stay ? findStayInfo(text) : null, link0 = findLinkInfo(text);
+    const ctx = { ...(stay || {}), ...(link0 || {}) }; // 링크의 날짜·인원이 가장 정확
+    if (stay) out._stay = hooks.stay(stay);
     const prices = findPrices(text), names = hooks.name ? findNames(text) : [], flights = hooks.flight ? findFlights(text) : [], link = findLinkInfo(text);
     if (link) hooks.link?.(link);
     const chips = (arr, type, label) => (arr.length ? `<div class="cap-group"><b>${label}</b><div class="cap-chips">${arr.map((x, i) => `<button type="button" class="chip" data-cap="${type}" data-i="${i}">${esc(type === 'price' ? chipPrice(x) : x)}</button>`).join('')}</div></div>` : '');
     out.innerHTML = (prices.length || names.length || flights.length || link)
-      ? `<p class="hint">${src} 눌러서 칸을 채우세요.${prices.some((x) => x.guess) ? ' ‘?’ 표시는 통화 기호를 못 읽은 숫자라 원화로 가정했어요.' : ''}${link?.name ? ` 링크에서 ‘${esc(link.name)}’을(를) 찾았어요.` : ''}${link?.dates ? ` 날짜: ${esc(link.dates)}` : ''}</p>
+      || out._stay?.length
+      ? `${out._stay?.length ? `<div class="cap-group"><b>📋 숙소 정보</b><ul class="facts">${out._stay.map(([l, v]) => `<li><span>${esc(l)}</span>${esc(v)}</li>`).join('')}</ul><p class="hint">빈 칸에 자동으로 채웠어요. 틀린 부분만 고쳐 주세요.</p></div>` : ''}<p class="hint">${src} 눌러서 칸을 채우세요.${prices.some((x) => x.guess) ? ' ‘?’ 표시는 통화 기호를 못 읽은 숫자라 원화로 가정했어요.' : ''}${link?.name ? ` 링크에서 ‘${esc(link.name)}’을(를) 찾았어요.` : ''}${link?.dates ? ` 날짜: ${esc(link.dates)}` : ''}</p>
         ${chips(prices, 'price', '💰 가격')}${chips(names, 'name', hooks.nameLabel || '🏷️ 이름')}${chips(flights, 'flight', '✈️ 편명·시간')}`
       : `<p class="hint">가격을 찾지 못했어요. 가격이 크게 보이게 확대해서 다시 캡처해 보세요.</p>`;
+    prices.forEach((p) => { p.ctx = ctx; });
     out._d = { prices, names, flights };
-    if (prices.length === 1 && !prices[0].guess) { hooks.price(prices[0]); out.querySelector('[data-cap=price]')?.classList.add('on'); }
+    const sure = prices.filter((p) => !p.guess);
+    let auto = prices.length === 1 && !prices[0].guess ? 0 : -1;
+    if (auto < 0 && hooks.stay) { auto = prices.findIndex((p) => p.tag === '총액' && !p.guess); if (auto < 0 && sure.length === 1) auto = prices.indexOf(sure[0]); }
+    if (auto >= 0) { hooks.price(prices[auto]); out.querySelectorAll('[data-cap=price]')[auto]?.classList.add('on'); }
   };
   out.addEventListener('click', (e) => {
     const b = e.target.closest('[data-cap]'); if (!b) return;
@@ -760,29 +867,32 @@ function bindCapture(f, hooks) {
     $$(`[data-cap=${b.dataset.cap}]`, out).forEach((x) => x.classList.toggle('on', x === b));
   });
   $('.cap-file', f).addEventListener('change', async (e) => {
-    const file = e.target.files[0]; if (!file) return;
+    const files = [...e.target.files]; if (!files.length) return;
     out.innerHTML = '<p class="hint">📸 글자를 읽는 중… (처음 한 번은 준비하느라 조금 걸려요)</p>';
     try {
-      const text = await readImage(file, (m) => { if (m.status === 'recognizing text') out.innerHTML = `<p class="hint">📸 글자를 읽는 중… ${Math.round(m.progress * 100)}%</p>`; });
-      show(text, '스크린샷에서 찾은 정보예요.');
+      for (const [i, file] of files.entries()) {
+        const n = files.length > 1 ? ` (${i + 1}/${files.length}장)` : '';
+        shots += '\n' + await readImage(file, (m) => { if (m.status === 'recognizing text') out.innerHTML = `<p class="hint">📸 글자를 읽는 중…${n} ${Math.round(m.progress * 100)}%</p>`; });
+      }
+      show([ta.value, shots].join('\n'), '스크린샷에서 찾은 정보예요.');
     } catch (err) { out.innerHTML = `<p class="hint">읽지 못했어요: ${esc(err.message || err)}</p>`; }
     e.target.value = '';
   });
   $('.cap-paste', f).addEventListener('click', async () => {
-    try { const t = await navigator.clipboard.readText(); if (t?.trim()) { ta.value = t; ta.hidden = false; show(t, '복사한 글에서 찾은 정보예요.'); return; } } catch {}
+    try { const t = await navigator.clipboard.readText(); if (t?.trim()) { ta.value = t; ta.hidden = false; show([t, shots].join('\n'), '복사한 글에서 찾은 정보예요.'); return; } } catch {}
     ta.hidden = false; ta.focus();
   });
-  ta.addEventListener('input', () => { if (ta.value.trim()) show(ta.value, '붙여넣은 글에서 찾은 정보예요.'); });
+  ta.addEventListener('input', () => { if (ta.value.trim()) show([ta.value, shots].join('\n'), '붙여넣은 글에서 찾은 정보예요.'); });
 }
 
 function itemForm(cat, item = {}) {
   const c = CATS[cat];
   openSheet(`${c.icon} ${c.label} ${item.id ? '수정' : '저장'}`, `<div class="grid">
-    ${captureBox('item')}
+    ${captureBox(cat === 'stay' ? 'stay' : 'item')}
     ${fld('name', '이름', item.name, { req: true, full: true, ph: cat === 'flight' ? '왕복 직항' : '' })}
     ${fld('status', '상태', item.status || '후보', { opts: STATUS })}
     ${fld('price', '가격', item.price, { ph: '350,000원' })}
-    ${EXTRA[cat].map(([k, l, ph]) => fld(k, l, item[k], { ph, full: true })).join('')}
+    ${EXTRA[cat].map(([k, l, ph, full = 1]) => fld(k, l, item[k], { ph, full: !!full })).join('')}
     ${fld('url', '예약·참고 링크', item.url, { type: 'url', ph: 'https://', full: true })}
     ${fld('memo', '메모', item.memo, { type: 'textarea', full: true, ph: '비교 내용, 예약 번호, 주의사항' })}
     ${locField(item)}</div>`, {
@@ -796,7 +906,22 @@ function itemForm(cat, item = {}) {
       bindLoc(f);
       const E = f.elements;
       bindCapture(f, {
-        price: (p) => { E.price.value = fmtPrice(p); },
+        price: (p) => {
+          let v = fmtPrice(p);
+          const n = p.ctx?.nights, g = p.ctx?.guests, unit = CUR_WORDS[p.cur] || ' ' + p.cur;
+          if (cat === 'stay' && (n || g) && p.tag !== '1박') v = `${fmtN(p.amount)}${unit} (${[n && n + '박', g && g + '인'].filter(Boolean).join('·')})`;
+          if (cat === 'stay' && n > 1 && p.tag !== '1박') v += ` · 1박 ${fmtN(Math.round(p.amount / n))}${unit}`;
+          E.price.value = v;
+        },
+        stay: cat === 'stay' ? (info) => {
+          const got = [];
+          for (const [k, l] of STAY_KEYS) {
+            if (!info[k]) continue;
+            got.push([l, info[k]]);
+            const el = E[k]; if (el && !el.value.trim()) el.value = info[k];
+          }
+          return got;
+        } : null,
         name: (v) => { E.name.value = v; },
         flight: cat === 'flight' ? (v) => { if (!E.outbound.value || E.outbound.value === v) E.outbound.value = v; else E.inbound.value = v; } : null,
         link: (info) => { if (!E.url.value) E.url.value = info.url; if (info.name && !E.name.value) E.name.value = info.name; if (info.dates && !E.memo.value.includes(info.dates)) E.memo.value = [E.memo.value, `날짜: ${info.dates}`].filter(Boolean).join('\n'); },

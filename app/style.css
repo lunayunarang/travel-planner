@@ -192,3 +192,5 @@ body.gated .tabbar{display:none}
 .capture .hint{margin:6px 0 0}
 #errbar{position:fixed;left:8px;right:8px;bottom:calc(var(--bot) + 8px);z-index:70;background:#b91c1c;color:#fff;font-size:13px;padding:10px 12px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}
 #errbar[hidden]{display:none}
+.cancel{font-weight:600}.cancel.ok{color:#15803d}.cancel.no{color:#b91c1c}
+.cap-tip{margin:6px 0 0}
