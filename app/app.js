@@ -373,7 +373,7 @@ function renderSearch() {
         <label class="fld"><span>인원</span><input name="adults" type="number" min="1" max="9" value="${esc(f.adults)}"></label>
         <label class="fld" style="justify-content:flex-end"><button class="btn dark">검색 링크 만들기</button></label>
       </form><div id="flightLinks" class="links"></div>
-      <div class="links"><button class="btn primary" data-act="item-new" data-cat="flight">+ 항공편 직접 저장</button></div>`;
+      <div class="links"><button class="btn primary" data-act="item-new" data-cat="flight">📸 캡처·직접 입력으로 저장</button></div>`;
     flightLinks();
     return;
   }
@@ -383,7 +383,7 @@ function renderSearch() {
     <form id="placeForm" class="row"><input name="q" placeholder="${ph}" value="${esc(S.lastQ?.[S.cat] || '')}" enterkeyhint="search"><button class="btn dark">검색</button></form>
     <div id="extLinks" class="links"></div>
     <div id="results" class="results"></div>
-    <div class="links"><button class="btn primary" data-act="item-new" data-cat="${S.cat}">+ 직접 입력해 저장</button></div>`;
+    <div class="links"><button class="btn primary" data-act="item-new" data-cat="${S.cat}">📸 캡처·직접 입력으로 저장</button></div>`;
   extLinks();
   renderResults();
 }
@@ -440,7 +440,7 @@ function itemCard(o, { compact = false } = {}) {
     <div class="card-top"><div><h4>${c.icon} ${esc(o.name)}</h4>
       <div class="sub">${o.rating ? `★ ${esc(o.rating)}${o.reviews ? ` (${esc(o.reviews)})` : ''} · ` : ''}${esc(o.address || (hasPos(o) ? '' : '위치 미지정'))}</div></div>
       <button class="badge ${esc(o.status)}" data-act="item-status" data-id="${esc(o.id)}" title="눌러서 상태 변경">${esc(o.status || '후보')}</button></div>
-    ${o.price ? `<div class="price">${esc(o.price)}</div>` : ''}
+    ${o.price ? `<div class="price">${esc(o.price)}${o.priceAt ? `<small class="hint"> · ${esc(o.priceAt.slice(5).replace('-', '/'))} 확인</small>` : ''}</div>` : ''}
     ${compact ? '' : `<ul class="facts">${factRows(o)}</ul>${o.memo ? `<div class="memo">${esc(o.memo)}</div>` : ''}`}
     ${inPlan.length ? `<div class="sub" style="margin-top:6px">📅 일정: ${[...new Set(inPlan)].join(', ')}</div>` : ''}
     <div class="acts">
@@ -635,9 +635,147 @@ function bindLoc(f) {
 }
 const posFields = (d) => ({ lat: num(d.lat), lng: num(d.lng), rating: num(d.rating), reviews: num(d.reviews) });
 
+/* ───────── 스크린샷·복사한 글에서 가격 읽기 (서버 없이 폰 안에서 처리) ───────── */
+const CUR_WORDS = { KRW: '원', JPY: '엔', USD: '달러', EUR: '유로', CNY: '위안', TWD: '대만달러', HKD: '홍콩달러', THB: '바트', VND: '동', PHP: '페소', SGD: '싱가포르달러', MYR: '링깃', IDR: '루피아', GBP: '파운드', AUD: '호주달러', CAD: '캐나다달러', CHF: '스위스프랑' };
+const NUM = '(\\d{1,3}(?:[,.]\\d{3})+|\\d+)(?:\\.(\\d{1,2}))?';
+const PRICE_RX = [
+  [new RegExp(`(?:₩|￦|KRW)\\s?${NUM}`, 'gi'), 'KRW'],
+  [new RegExp(`(?:\\bW+|\\\\+)\\s?(\\d{1,3}(?:,\\d{3})+)`, 'g'), 'KRW'], // OCR이 ₩를 W·WW·\\로 읽는 경우
+  [new RegExp(`${NUM}\\s?원`, 'g'), 'KRW', true],
+  [new RegExp(`(?:¥|￥|JPY)\\s?${NUM}`, 'gi'), 'JPY'],
+  [new RegExp(`${NUM}\\s?(?:엔|円)`, 'g'), 'JPY', true],
+  [new RegExp(`(?:US\\$|\\$|USD)\\s?${NUM}`, 'gi'), 'USD'],
+  [new RegExp(`(?:€|EUR)\\s?${NUM}`, 'gi'), 'EUR'],
+  [new RegExp(`(?:£|GBP)\\s?${NUM}`, 'gi'), 'GBP'],
+  [new RegExp(`\\b(CNY|RMB|TWD|NT\\$|HKD|HK\\$|THB|VND|PHP|SGD|S\\$|MYR|IDR|AUD|A\\$|CAD|CHF)\\s?${NUM}`, 'g'), null],
+  [new RegExp(`${NUM}\\s?(?:바트|위안|동|페소|달러)`, 'g'), 'WORD', true],
+];
+const CODE_ALIAS = { RMB: 'CNY', 'NT$': 'TWD', 'HK$': 'HKD', 'S$': 'SGD', 'A$': 'AUD' };
+const WORD_CODE = { 바트: 'THB', 위안: 'CNY', 동: 'VND', 페소: 'PHP', 달러: 'USD' };
+function findPrices(text) {
+  const out = [], seen = new Set();
+  const lines = String(text).replace(/\r/g, '').split('\n').map((l) => l.replace(/(?<=\d)[Oo]|[Oo](?=\d)/g, '0').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  lines.forEach((line, li) => {
+    const before = out.length;
+    for (const [rx, cur0, numFirst] of [...PRICE_RX, [/(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?![\d,])/g, 'GUESS']]) {
+      if (cur0 === 'GUESS' && out.length > before) break;
+      rx.lastIndex = 0;
+      for (const m of line.matchAll(rx)) {
+        let cur = cur0, g = m.slice(1);
+        if (cur0 === null) { cur = CODE_ALIAS[g[0]] || g[0]; g = g.slice(1); }
+        if (cur0 === 'WORD') cur = WORD_CODE[m[0].replace(/[\d,.\s]/g, '')] || 'USD';
+        const guess = cur0 === 'GUESS'; if (guess) cur = 'KRW';
+        const whole = g[0].replace(/[,.](?=\d{3}(\D|$))/g, ''), amount = Number(whole + (g[1] ? '.' + g[1] : ''));
+        if (!(amount > 0) || (cur === 'KRW' && amount < 100) || (numFirst && amount < 10)) continue;
+        const key = cur + amount;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const ctx = [lines[li - 1], line].filter(Boolean).join(' ');
+        const tag = /1\s?박|박당|per night|\/\s?night|1泊/i.test(ctx) ? '1박' : /1\s?인|인당|per person|1名/i.test(ctx) ? '1인' : /총|합계|total|税込|세금\s?포함/i.test(ctx) ? '총액' : '';
+        if (guess && amount < 1000) continue;
+        out.push({ cur, amount, tag, guess, line: line.slice(0, 60) });
+      }
+    }
+  });
+  return out.slice(0, 12);
+}
+function findNames(text) {
+  const bad = /^(검색|예약|로그인|홈|메뉴|필터|정렬|지도|객실|가격|총|세금|무료|취소|체크|리뷰|평점|후기|사진|공유|저장|더\s?보기|Booking|Agoda|Google|www\.|https?:)/i;
+  return [...new Set(String(text).split('\n').map((l) => l.replace(/\s+/g, ' ').trim()))]
+    .filter((l) => l.length >= 3 && l.length <= 45 && /[A-Za-z가-힣ぁ-んァ-ン一-龥]{2}/.test(l) && (l.match(/\d/g) || []).length / l.length < 0.25 && !bad.test(l))
+    .slice(0, 6);
+}
+function findFlights(text) {
+  const out = [];
+  for (const line of String(text).split('\n')) {
+    const fn = line.match(/\b([A-Z][A-Z0-9]|[0-9][A-Z])\s?(\d{2,4})\b/);
+    const times = line.match(/\b([01]?\d|2[0-3])[:：]([0-5]\d)\b/g);
+    if (fn && /^(KE|OZ|7C|LJ|TW|BX|ZE|RS|JL|NH|MM|GK|BC|CX|SQ|VN|VJ|TG|CI|BR|CA|MU|CZ|UA|DL|AA|AF|LH|EK|QR|[A-Z]{2})$/.test(fn[1])) out.push(`${fn[1]}${fn[2]}${times ? ' · ' + times.slice(0, 2).join(' → ') : ''}`);
+  }
+  return [...new Set(out)].slice(0, 4);
+}
+function findLinkInfo(text) {
+  const u = String(text).match(/https?:\/\/[^\s"'<>]+/)?.[0];
+  if (!u) return null;
+  const info = { url: u };
+  try {
+    const url = new URL(u), q = url.searchParams;
+    const slug = url.pathname.match(/\/hotel\/[a-z]{2}\/([^./]+)/)?.[1] || url.pathname.match(/agoda\.com\/(?:ko-kr\/)?([^/]+)\/hotel\//)?.[1];
+    if (slug) info.name = decodeURIComponent(slug).replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    const place = url.pathname.match(/\/maps\/place\/([^/]+)/)?.[1];
+    if (place) info.name = decodeURIComponent(place.replace(/\+/g, ' '));
+    const ci = q.get('checkin') || q.get('checkIn') || q.get('check_in'), co = q.get('checkout') || q.get('checkOut') || q.get('check_out');
+    if (ci) info.dates = `${ci}${co ? ' ~ ' + co : ''}`;
+  } catch {}
+  return info;
+}
+const fmtPrice = (p) => `${fmtN(p.amount)}${CUR_WORDS[p.cur] || ' ' + p.cur}${p.tag ? ` (${p.tag})` : ''}`;
+const chipPrice = (p) => fmtPrice(p) + (p.guess ? ' ?' : '');
+
+let ocrP = null, ocrProgress = null;
+function ocrWorker() {
+  return (ocrP ||= (async () => {
+    if (!window.Tesseract) await loadScript('vendor/ocr/tesseract.min.js');
+    const base = new URL('vendor/ocr/', location.href).href;
+    return Tesseract.createWorker(['kor', 'eng'], 1, {
+      workerPath: base + 'worker.min.js', corePath: base + 'core/', langPath: base + 'lang/', workerBlobURL: false,
+      logger: (m) => ocrProgress?.(m),
+    });
+  })().catch((e) => { ocrP = null; throw e; }));
+}
+async function readImage(file, onProg) {
+  ocrProgress = onProg;
+  const w = await ocrWorker();
+  const { data } = await w.recognize(file);
+  return data.text || '';
+}
+function captureBox(kind) {
+  return `<div class="fld full capture"><span>${kind === 'expense' ? '영수증·결제 화면에서 금액 읽기' : '검색한 화면에서 가격·이름 가져오기'}</span>
+    <div class="row"><label class="btn dark">📸 스크린샷 읽기<input type="file" accept="image/*" class="cap-file" hidden></label>
+      <button type="button" class="btn cap-paste">📋 복사한 글·링크 붙여넣기</button></div>
+    <textarea class="cap-text" rows="3" hidden placeholder="예약 사이트에서 복사한 글이나 링크를 여기에 붙여넣으세요"></textarea>
+    <div class="cap-out"></div></div>`;
+}
+// 화면에 후보를 보여주고, 누르면 칸을 채움. hooks: { price(p), name(s), flight(s), link(info) }
+function bindCapture(f, hooks) {
+  const out = $('.cap-out', f), ta = $('.cap-text', f);
+  const show = (text, src) => {
+    const prices = findPrices(text), names = hooks.name ? findNames(text) : [], flights = hooks.flight ? findFlights(text) : [], link = findLinkInfo(text);
+    if (link) hooks.link?.(link);
+    const chips = (arr, type, label) => (arr.length ? `<div class="cap-group"><b>${label}</b><div class="cap-chips">${arr.map((x, i) => `<button type="button" class="chip" data-cap="${type}" data-i="${i}">${esc(type === 'price' ? chipPrice(x) : x)}</button>`).join('')}</div></div>` : '');
+    out.innerHTML = (prices.length || names.length || flights.length || link)
+      ? `<p class="hint">${src} 눌러서 칸을 채우세요.${prices.some((x) => x.guess) ? ' ‘?’ 표시는 통화 기호를 못 읽은 숫자라 원화로 가정했어요.' : ''}${link?.name ? ` 링크에서 ‘${esc(link.name)}’을(를) 찾았어요.` : ''}${link?.dates ? ` 날짜: ${esc(link.dates)}` : ''}</p>
+        ${chips(prices, 'price', '💰 가격')}${chips(names, 'name', hooks.nameLabel || '🏷️ 이름')}${chips(flights, 'flight', '✈️ 편명·시간')}`
+      : `<p class="hint">가격을 찾지 못했어요. 가격이 크게 보이게 확대해서 다시 캡처해 보세요.</p>`;
+    out._d = { prices, names, flights };
+    if (prices.length === 1 && !prices[0].guess) { hooks.price(prices[0]); out.querySelector('[data-cap=price]')?.classList.add('on'); }
+  };
+  out.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cap]'); if (!b) return;
+    const v = out._d[b.dataset.cap + 's'][+b.dataset.i];
+    hooks[b.dataset.cap](v);
+    $$(`[data-cap=${b.dataset.cap}]`, out).forEach((x) => x.classList.toggle('on', x === b));
+  });
+  $('.cap-file', f).addEventListener('change', async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    out.innerHTML = '<p class="hint">📸 글자를 읽는 중… (처음 한 번은 준비하느라 조금 걸려요)</p>';
+    try {
+      const text = await readImage(file, (m) => { if (m.status === 'recognizing text') out.innerHTML = `<p class="hint">📸 글자를 읽는 중… ${Math.round(m.progress * 100)}%</p>`; });
+      show(text, '스크린샷에서 찾은 정보예요.');
+    } catch (err) { out.innerHTML = `<p class="hint">읽지 못했어요: ${esc(err.message || err)}</p>`; }
+    e.target.value = '';
+  });
+  $('.cap-paste', f).addEventListener('click', async () => {
+    try { const t = await navigator.clipboard.readText(); if (t?.trim()) { ta.value = t; ta.hidden = false; show(t, '복사한 글에서 찾은 정보예요.'); return; } } catch {}
+    ta.hidden = false; ta.focus();
+  });
+  ta.addEventListener('input', () => { if (ta.value.trim()) show(ta.value, '붙여넣은 글에서 찾은 정보예요.'); });
+}
+
 function itemForm(cat, item = {}) {
   const c = CATS[cat];
   openSheet(`${c.icon} ${c.label} ${item.id ? '수정' : '저장'}`, `<div class="grid">
+    ${captureBox('item')}
     ${fld('name', '이름', item.name, { req: true, full: true, ph: cat === 'flight' ? '왕복 직항' : '' })}
     ${fld('status', '상태', item.status || '후보', { opts: STATUS })}
     ${fld('price', '가격', item.price, { ph: '350,000원' })}
@@ -648,9 +786,19 @@ function itemForm(cat, item = {}) {
     onSubmit: (d) => {
       if (!d.name.trim()) { toast('이름을 입력해 주세요'); return false; }
       const o = { ...item, ...d, ...posFields(d), name: d.name.trim(), cat, id: item.id || uid(), createdAt: item.createdAt || Date.now(), updatedAt: Date.now() };
+      if (o.price !== item.price) o.priceAt = ymd(new Date());
       put('items', o); toast(item.id ? '수정했어요' : '저장했어요');
       if (item.id) syncStopsFromItem(o);
-    }, onMount: bindLoc,
+    }, onMount(f) {
+      bindLoc(f);
+      const E = f.elements;
+      bindCapture(f, {
+        price: (p) => { E.price.value = fmtPrice(p); },
+        name: (v) => { E.name.value = v; },
+        flight: cat === 'flight' ? (v) => { if (!E.outbound.value || E.outbound.value === v) E.outbound.value = v; else E.inbound.value = v; } : null,
+        link: (info) => { if (!E.url.value) E.url.value = info.url; if (info.name && !E.name.value) E.name.value = info.name; if (info.dates && !E.memo.value.includes(info.dates)) E.memo.value = [E.memo.value, `날짜: ${info.dates}`].filter(Boolean).join('\n'); },
+      });
+    },
   });
 }
 function syncStopsFromItem(o) {
@@ -849,6 +997,7 @@ function expForm(e = {}) {
   const t = trip(), mem = members(t);
   const today = tripDays(t).find((d) => d.ymd === ymd(new Date()))?.n || 0;
   openSheet(e.id ? '✏️ 지출 수정' : '💸 지출 추가', `<div class="grid">
+    ${captureBox('expense')}
     ${fld('title', '내용', e.title, { req: true, full: true, ph: '이치란 라멘 저녁' })}
     ${fld('amount', '금액', e.amount, { type: 'number', req: true, ph: '3200' })}
     ${fld('cur', '통화', e.id ? expCur(e, t) : LS.get('tp_lastcur_' + t.id, currencies(t)[0].code), { opts: curOpts(t) })}
@@ -862,6 +1011,15 @@ function expForm(e = {}) {
     onMount(f) {
       const upd = () => { const d = Object.fromEntries(new FormData(f)), k = toKrw(d, t); $('#expPreview').textContent = `≈ ${won(k)}${d.split === '__all' ? ` · 1인 ${won(k / mem.length)}` : ''}`; };
       f.addEventListener('input', upd); f.addEventListener('change', upd); upd();
+      bindCapture(f, {
+        price: (p) => {
+          f.elements.amount.value = p.amount;
+          if ([...f.elements.cur.options].some((o) => o.value === p.cur)) f.elements.cur.value = p.cur;
+          else toast(`${CUR_WORDS[p.cur] || p.cur} 통화가 없어요. 💱 환율 설정에서 추가해 주세요`);
+          upd();
+        },
+        name: (v) => { f.elements.title.value = v; }, nameLabel: '🏷️ 내용',
+      });
     },
     onSubmit(d) {
       const amount = Number(d.amount);
@@ -875,7 +1033,8 @@ function expForm(e = {}) {
 function parsePrice(s = '', t) {
   const m = String(s).match(/\d[\d,]*(?:\.\d+)?/); if (!m) return null;
   const amount = Number(m[0].replace(/,/g, ''));
-  const cur = /엔|¥|円|JPY/i.test(s) ? 'JPY' : /\$|달러|USD/i.test(s) ? 'USD' : /€|유로|EUR/i.test(s) ? 'EUR' : 'KRW';
+  const hit = findPrices(s)[0];
+  const cur = hit?.cur || (/엔|¥|円|JPY/i.test(s) ? 'JPY' : Object.entries(CUR_WORDS).find(([k, w]) => k !== 'KRW' && (s.includes(w) || s.includes(k)))?.[0] || 'KRW');
   return { amount, cur: cur === 'KRW' || currencies(t).some((c) => c.code === cur) ? cur : 'KRW', per: /1인|인당/.test(s) };
 }
 function rateForm() {
