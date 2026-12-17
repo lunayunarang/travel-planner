@@ -1,5 +1,5 @@
 // 오프라인에서도 앱 화면이 열리도록 앱 파일을 저장해 둡니다 (네트워크 우선).
-const C = 'travel-v1';
+const C = 'travel-v2';
 const FILES = ['./', 'index.html', 'app.js', 'sample.js', 'config.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'vendor/leaflet.js', 'vendor/leaflet.css'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(C).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== C).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

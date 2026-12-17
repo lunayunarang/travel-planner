@@ -75,6 +75,7 @@ let settings = loadSettings();
 function localStore() {
   const KEY = 'tp_local_v1';
   let db = LS.get(KEY, { trips: {}, items: {}, stops: {} });
+  db.expenses ||= {};
   const subs = new Set();
   const emit = () => { LS.set(KEY, db); subs.forEach((f) => f()); };
   addEventListener('storage', (e) => { if (e.key === KEY) { db = LS.get(KEY, db); subs.forEach((f) => f()); } });
@@ -82,9 +83,9 @@ function localStore() {
   return {
     mode: 'local',
     watchTrips: (cb) => sub(() => cb(Object.values(db.trips))),
-    watchTrip: (id, cbI, cbS) => sub(() => { cbI(Object.values(db.items[id] || {})); cbS(Object.values(db.stops[id] || {})); }),
+    watchTrip: (id, cbI, cbS, cbE) => sub(() => { cbI(Object.values(db.items[id] || {})); cbS(Object.values(db.stops[id] || {})); cbE?.(Object.values(db.expenses[id] || {})); }),
     async saveTrip(t) { db.trips[t.id] = t; emit(); },
-    async deleteTrip(id) { delete db.trips[id]; delete db.items[id]; delete db.stops[id]; emit(); },
+    async deleteTrip(id) { delete db.trips[id]; delete db.items[id]; delete db.stops[id]; delete db.expenses[id]; emit(); },
     async save(kind, tid, o) { (db[kind][tid] ||= {})[o.id] = o; emit(); },
     async remove(kind, tid, id) { if (db[kind][tid]) delete db[kind][tid][id]; emit(); },
   };
@@ -147,15 +148,16 @@ function cloudStore({ F, fs }, space) {
   return {
     mode: 'cloud',
     watchTrips: (cb) => F.onSnapshot(col('trips'), (s) => cb(s.docs.map((d) => d.data())), onErr),
-    watchTrip(id, cbI, cbS) {
+    watchTrip(id, cbI, cbS, cbE) {
       const a = F.onSnapshot(col('trips', id, 'items'), (s) => cbI(s.docs.map((d) => d.data())), onErr);
       const b = F.onSnapshot(col('trips', id, 'stops'), (s) => cbS(s.docs.map((d) => d.data())), onErr);
-      return () => { a(); b(); };
+      const c = cbE ? F.onSnapshot(col('trips', id, 'expenses'), (s) => cbE(s.docs.map((d) => d.data())), onErr) : () => {};
+      return () => { a(); b(); c(); };
     },
     saveTrip: (t) => F.setDoc(F.doc(col('trips'), t.id), clean(t)),
     async deleteTrip(id) {
       const b = F.writeBatch(fs);
-      for (const k of ['items', 'stops']) (await F.getDocs(col('trips', id, k))).forEach((d) => b.delete(d.ref));
+      for (const k of ['items', 'stops', 'expenses']) (await F.getDocs(col('trips', id, k))).forEach((d) => b.delete(d.ref));
       b.delete(F.doc(col('trips'), id));
       await b.commit();
     },
@@ -198,7 +200,7 @@ const del = (kind, id) => store.remove(kind, S.tripId, id).catch((e) => toast('�
 
 /* ───────── 상태 ───────── */
 const S = {
-  trips: [], tripId: LS.get('tp_trip', null), items: [], stops: [], ready: false,
+  trips: [], tripId: LS.get('tp_trip', null), items: [], stops: [], expenses: [], ready: false,
   tab: LS.get('tp_tab', 'archive'), cat: LS.get('tp_cat', 'flight'), day: 1, mapCat: 'all', results: [], focusId: null,
 };
 const trip = () => S.trips.find((t) => t.id === S.tripId) || null;
@@ -210,10 +212,10 @@ function defaultDay(t) {
 function selectTrip(id) {
   S.tripId = id; LS.set('tp_trip', id);
   unsubTrip?.(); unsubTrip = null;
-  S.items = []; S.stops = []; S.results = [];
+  S.items = []; S.stops = []; S.expenses = []; S.results = [];
   S.day = defaultDay(trip());
   renderAll();
-  if (id) unsubTrip = store.watchTrip(id, (it) => { S.items = it; renderData(); }, (st) => { S.stops = st; renderData(); });
+  if (id) unsubTrip = store.watchTrip(id, (it) => { S.items = it; renderData(); }, (st) => { S.stops = st; renderData(); }, (ex) => { S.expenses = ex; renderMoney(); });
 }
 
 /* ───────── 지도 (Google Maps 또는 OpenStreetMap) ───────── */
@@ -325,7 +327,7 @@ function parseCoords(s) {
 
 /* ───────── 렌더링 ───────── */
 function renderAll() { renderTabs(); renderHeader(); renderSearch(); renderData(); renderTrips(); renderSettings(); }
-function renderData() { renderCatChips(); renderSaved(); renderMapView(); renderPlan(); renderTrips(); }
+function renderData() { renderCatChips(); renderSaved(); renderMapView(); renderPlan(); renderTrips(); renderMoney(); }
 
 function renderTabs() {
   $$('.view').forEach((v) => v.classList.toggle('on', v.id === 'v-' + S.tab));
@@ -534,7 +536,7 @@ function renderTrips() {
   if (!S.ready) { box.innerHTML = '<div class="empty">불러오는 중…</div>'; return; }
   box.innerHTML = S.trips.length ? S.trips.map((t) => {
     const days = tripDays(t);
-    const counts = t.id === S.tripId ? `저장 ${S.items.length} · 일정 ${S.stops.length}` : '';
+    const counts = t.id === S.tripId ? `저장 ${S.items.length} · 일정 ${S.stops.length} · 지출 ${S.expenses.length}` : '';
     const bar = t.id === S.tripId && days.length <= 30 ? `<div class="daysbar">${days.map((d) => `<i class="${dayStops(d.n).length ? 'has' : ''}" title="${d.n}일차"></i>`).join('')}</div>` : '';
     return `<article class="card trip-card ${t.id === S.tripId ? 'on' : ''}" style="--c:var(--brand-2)">
       <h4>${esc(t.title)}</h4><div class="sub">${esc(t.subtitle || '')}${t.destination ? ` · ${esc(t.destination)}` : ''}</div>
@@ -686,7 +688,7 @@ function tripForm(t = {}) {
     ${fld('title', '여행 이름', t.title, { req: true, full: true, ph: '도쿄 여행' })}
     ${fld('subtitle', '테마·부제', t.subtitle, { full: true, ph: '친구와 함께하는 봄 여행' })}
     ${fld('destination', '여행지 (검색 기준 도시)', t.destination, { ph: '도쿄' })}
-    ${fld('people', '인원', t.people || 2, { type: 'number' })}
+    ${fld('members', '함께 가는 사람 (쉼표로 구분)', members(t).join(', '), { ph: '나, 친구' })}
     ${fld('startDate', '출발일', t.startDate || today, { type: 'date', req: true })}
     ${fld('endDate', '도착일', t.endDate || today, { type: 'date', req: true })}
     <div class="fld full"><div class="status-line" id="dayPreview"></div></div></div>`, {
@@ -704,7 +706,10 @@ function tripForm(t = {}) {
     onSubmit: async (d) => {
       if (!d.title.trim() || !d.startDate) { toast('이름과 날짜를 입력해 주세요'); return false; }
       if (d.endDate < d.startDate) { toast('도착일을 확인해 주세요'); return false; }
-      const o = { ...t, ...d, title: d.title.trim(), people: Number(d.people) || 2, id: t.id || uid(), createdAt: t.createdAt || Date.now(), updatedAt: Date.now() };
+      const list = [...new Set(d.members.split(/[,，、]/).map((x) => x.trim()).filter(Boolean))];
+      if (!list.length) list.push('나');
+      const o = { ...t, ...d, members: list, people: list.length, title: d.title.trim(), id: t.id || uid(), createdAt: t.createdAt || Date.now(), updatedAt: Date.now() };
+      if (t.id === S.tripId) renameMembers(members(t), list);
       await store.saveTrip(o).catch((e) => toast('저장 실패: ' + e.message));
       if (!t.id) { selectTrip(o.id); go('plan'); toast(`${tripDays(o).length}일 일정이 만들어졌어요`); } else toast('수정했어요');
     },
@@ -726,13 +731,14 @@ async function importTrip(data, { titleSuffix = '' } = {}) {
     const { itemKey, ...rest } = s;
     await store.save('stops', tid, { ...rest, id: uid(), itemId: idMap[itemKey || s.itemId] || null, createdAt: Date.now() });
   }
+  for (const e of data.expenses || []) await store.save('expenses', tid, { ...e, id: uid(), itemId: idMap[e.itemId] || null });
   selectTrip(tid);
   return t;
 }
 function exportTrip(id) {
   const t = S.trips.find((x) => x.id === id);
-  const run = (items, stops) => {
-    const json = JSON.stringify({ app: 'travel-planner', v: 1, trip: t, items, stops }, null, 1);
+  const run = (items, stops, expenses) => {
+    const json = JSON.stringify({ app: 'travel-planner', v: 1, trip: t, items, stops, expenses }, null, 1);
     openSheet('📦 여행 백업', `<p class="hint">아래 내용을 복사해 메모장 등에 보관하세요. ‘백업 붙여넣기’로 언제든 복원할 수 있어요.</p>
       <textarea rows="10" readonly id="expText">${esc(json)}</textarea>
       <div class="links"><button type="button" class="btn primary" id="expCopy">전체 복사</button><a class="btn" id="expDl" download="${esc(t.title)}_백업.json">파일로 저장</a></div>`, {
@@ -742,9 +748,179 @@ function exportTrip(id) {
       },
     });
   };
-  if (id === S.tripId) return run(S.items, S.stops);
-  const unsub = store.watchTrip(id, (it) => { run._i = it; }, (st) => { run._s = st; });
-  setTimeout(() => { unsub(); run(run._i || [], run._s || []); }, 700);
+  if (id === S.tripId) return run(S.items, S.stops, S.expenses);
+  const unsub = store.watchTrip(id, (it) => { run._i = it; }, (st) => { run._s = st; }, (ex) => { run._e = ex; });
+  setTimeout(() => { unsub(); run(run._i || [], run._s || [], run._e || []); }, 700);
+}
+
+/* ───────── 정산 ───────── */
+const members = (t) => (t?.members?.length ? t.members : Array.from({ length: t?.people || 2 }, (_, i) => (i ? `친구${i > 1 ? i : ''}` : '나')));
+function renameMembers(oldL, newL) {
+  oldL.forEach((o, i) => {
+    const n = newL[i];
+    if (!n || n === o || newL.includes(o)) return;
+    S.expenses.filter((e) => e.payer === o || e.split === o).forEach((e) => put('expenses', { ...e, payer: e.payer === o ? n : e.payer, split: e.split === o ? n : e.split }));
+  });
+}
+const EXP_CATS = {
+  food: ['🍽️', '식비', '#dc2626'], cafe: ['☕', '카페·간식', '#92400e'], move: ['🚇', '교통', '#0891b2'], activity: ['🎡', '관광·체험', '#ea580c'],
+  shop: ['🛍️', '쇼핑', '#db2777'], stay: ['🏨', '숙소·항공', '#7c3aed'], etc: ['📌', '기타', '#64748b'],
+};
+// 자주 쓰는 통화: [코드, 이름, 표시 단위]
+const CUR_PRESETS = [['JPY', '엔', 100], ['USD', '달러', 1], ['EUR', '유로', 1], ['CNY', '위안', 1], ['TWD', '대만달러', 1], ['HKD', '홍콩달러', 1], ['THB', '바트', 1],
+  ['VND', '동', 1000], ['PHP', '페소', 1], ['SGD', '싱가포르달러', 1], ['MYR', '링깃', 1], ['IDR', '루피아', 1000], ['GBP', '파운드', 1], ['AUD', '호주달러', 1], ['CAD', '캐나다달러', 1], ['CHF', '스위스프랑', 1]];
+const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+const fmtN = (n) => Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 2 });
+// 여행의 통화 목록 [{code,name,unit,rate}] — rate는 1단위당 원화
+function currencies(t) {
+  if (t?.currencies?.length) return t.currencies;
+  return [{ code: 'JPY', name: '엔', unit: 100, rate: (Number(t?.rate100) || 900) / 100, guess: !t?.rate100 }];
+}
+const curInfo = (t, code) => (code === 'KRW' ? { code: 'KRW', name: '원', unit: 1, rate: 1 } : currencies(t).find((c) => c.code === code) || currencies(t)[0]);
+const expCur = (e, t) => (e.cur === 'LOCAL' || !e.cur ? currencies(t)[0].code : e.cur);
+const toKrw = (e, t) => (Number(e.amount) || 0) * curInfo(t, expCur(e, t)).rate;
+const curLabel = (c) => `${fmtN(c.unit)}${c.name} = ${won(c.rate * c.unit)}`;
+
+function settle(t) {
+  const mem = members(t);
+  const names = [...new Set([...mem, ...S.expenses.flatMap((e) => [e.payer, e.split]).filter((x) => x && !x.startsWith('__'))])];
+  const paid = Object.fromEntries(names.map((n) => [n, 0])), owe = { ...paid }, byCat = {};
+  let total = 0;
+  for (const e of S.expenses) {
+    const k = toKrw(e, t), sharers = e.split && e.split !== '__all' ? [e.split] : mem;
+    total += k; byCat[e.cat || 'etc'] = (byCat[e.cat || 'etc'] || 0) + k;
+    sharers.forEach((n) => { owe[n] += k / sharers.length; });
+    if (e.payer === '__each' || !e.payer) sharers.forEach((n) => { paid[n] += k / sharers.length; });
+    else paid[e.payer] += k;
+  }
+  const cred = names.map((n) => ({ n, v: paid[n] - owe[n] })).filter((b) => b.v > 0.5).sort((a, b) => b.v - a.v);
+  const debt = names.map((n) => ({ n, v: owe[n] - paid[n] })).filter((b) => b.v > 0.5).sort((a, b) => b.v - a.v);
+  const tx = [];
+  for (let i = 0, j = 0; i < debt.length && j < cred.length;) {
+    const x = Math.min(debt[i].v, cred[j].v);
+    tx.push({ from: debt[i].n, to: cred[j].n, amt: x });
+    debt[i].v -= x; cred[j].v -= x;
+    if (debt[i].v < 0.5) i++; if (cred[j].v < 0.5) j++;
+  }
+  return { mem, names, paid, owe, total, byCat, tx };
+}
+function settleText(t) {
+  const r = settle(t);
+  return [`[${t.title} 정산]`, `총 지출 ${won(r.total)} · 1인당 ${won(r.total / r.mem.length)} (${r.mem.length}명)`,
+    ...r.names.map((n) => `- ${n}: 낸 돈 ${won(r.paid[n])} / 쓴 몫 ${won(r.owe[n])}`),
+    ...(r.tx.length ? ['', '💸 보낼 돈', ...r.tx.map((x) => `${x.from} → ${x.to} ${won(x.amt)}`)] : ['', '정산할 금액이 없어요 ✅']),
+    '', `환율: ${currencies(t).map(curLabel).join(', ')}`].join('\n');
+}
+function renderMoney() {
+  const box = $('#money'); if (!box) return;
+  const t = trip();
+  if (!t) { box.innerHTML = noTrip(); return; }
+  const r = settle(t), n = r.mem.length, curs = currencies(t);
+  const cats = Object.entries(r.byCat).sort((a, b) => b[1] - a[1]), max = cats[0]?.[1] || 1;
+  const days = tripDays(t), groups = [...days.map((d) => [d.n, `${d.n}일차 · ${d.sub}`]), [0, '날짜 없음']];
+  const row = (e) => {
+    const c = EXP_CATS[e.cat] || EXP_CATS.etc, cu = curInfo(t, expCur(e, t));
+    const who = `${e.payer === '__each' ? '각자 냄' : `${esc(e.payer)} 결제`} · ${e.split && e.split !== '__all' ? `${esc(e.split)} 개인` : `${n}명 나눔`}`;
+    return `<button class="exp" data-act="exp-edit" data-id="${esc(e.id)}"><span class="ic" style="background:${c[2]}">${c[0]}</span>
+      <span class="tx"><b>${esc(e.title)}</b><small>${who}</small></span>
+      <span class="am"><b>${won(toKrw(e, t))}</b>${cu.code !== 'KRW' ? `<small>${fmtN(e.amount)}${esc(cu.name)}</small>` : ''}</span></button>`;
+  };
+  const list = groups.map(([d, label]) => {
+    const es = S.expenses.filter((e) => ((Number(e.day) || 0) <= days.length ? Number(e.day) || 0 : 0) === d).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    return es.length ? `<h3 class="exp-day">${label}<small>${won(es.reduce((a, e) => a + toKrw(e, t), 0))}</small></h3>${es.map(row).join('')}` : '';
+  }).join('');
+  box.innerHTML = `<div class="hero">
+      <small>총 지출 (원화 환산)</small><strong>${won(r.total)}</strong>
+      <div class="hero-row"><span>1인당 <b>${won(r.total / n)}</b></span><span>${n}명 · ${r.mem.map(esc).join(', ')}</span></div>
+      <button class="hero-rate" data-act="rate-edit">💱 ${curs.map((c) => esc(curLabel(c))).join(' · ')}${curs.some((c) => c.guess) ? ' <em>환율 확인 필요</em>' : ''} ✏️</button>
+    </div>
+    <div class="tools"><button class="btn primary" data-act="exp-new">+ 지출 추가</button><button class="btn" data-act="exp-from-items">✈️🏨 항공·숙소 불러오기</button>
+      ${S.expenses.length ? '<button class="btn" data-act="settle-copy">📋 정산 결과 복사</button>' : ''}<button class="btn" data-act="trip-edit" data-id="${esc(t.id)}">👥 인원 수정</button></div>
+    ${S.expenses.length ? `<div class="panel"><h3>💸 정산 결과</h3>
+      ${r.tx.length ? `<div class="tx-list">${r.tx.map((x) => `<div class="tx-row"><b>${esc(x.from)}</b><span>→</span><b>${esc(x.to)}</b><strong>${won(x.amt)}</strong></div>`).join('')}</div>` : '<p class="hint">주고받을 돈이 없어요 ✅</p>'}
+      <table class="bal"><thead><tr><th>이름</th><th>낸 돈</th><th>쓴 몫</th><th>차액</th></tr></thead><tbody>
+      ${r.names.map((m) => { const v = r.paid[m] - r.owe[m]; return `<tr><td>${esc(m)}</td><td>${won(r.paid[m])}</td><td>${won(r.owe[m])}</td><td class="${v > 0.5 ? 'plus' : v < -0.5 ? 'minus' : ''}">${v > 0.5 ? '+' : ''}${won(v)}</td></tr>`; }).join('')}</tbody></table></div>
+    <div class="panel"><h3>📊 분류별 지출</h3>${cats.map(([k, v]) => { const c = EXP_CATS[k] || EXP_CATS.etc; return `<div class="bar"><span>${c[0]} ${c[1]}</span><i><em style="width:${(v / max) * 100}%;background:${c[2]}"></em></i><b>${won(v)}</b></div>`; }).join('')}</div>
+    <div class="list-head"><h2>지출 내역 <small>${S.expenses.length}건</small></h2></div><div class="exp-list">${list}</div>`
+    : '<div class="empty">아직 지출이 없어요.<br>여행 중에 쓴 돈을 ‘+ 지출 추가’로 바로 적어 두면, 누가 누구에게 얼마를 보내면 되는지 자동으로 계산해요.</div>'}`;
+}
+function curOpts(t) { return [...currencies(t).map((c) => [c.code, `${c.name} (${c.code})`]), ['KRW', '원 (KRW)']]; }
+function expForm(e = {}) {
+  const t = trip(), mem = members(t);
+  const today = tripDays(t).find((d) => d.ymd === ymd(new Date()))?.n || 0;
+  openSheet(e.id ? '✏️ 지출 수정' : '💸 지출 추가', `<div class="grid">
+    ${fld('title', '내용', e.title, { req: true, full: true, ph: '이치란 라멘 저녁' })}
+    ${fld('amount', '금액', e.amount, { type: 'number', req: true, ph: '3200' })}
+    ${fld('cur', '통화', e.id ? expCur(e, t) : LS.get('tp_lastcur_' + t.id, currencies(t)[0].code), { opts: curOpts(t) })}
+    ${fld('cat', '분류', e.cat || 'food', { opts: Object.entries(EXP_CATS).map(([k, [i, l]]) => [k, `${i} ${l}`]) })}
+    ${fld('day', '날짜', e.id ? Number(e.day) || 0 : today, { opts: dayOpts() })}
+    ${fld('payer', '누가 냈나요', e.payer || mem[0], { opts: [...mem.map((m) => [m, m]), ['__each', '각자 냄 (주고받을 돈 없음)']] })}
+    ${fld('split', '누구 몫인가요', e.split || '__all', { opts: [['__all', `모두 나누기 (${mem.length}명)`], ...mem.map((m) => [m, `${m} 개인 지출`])] })}
+    ${fld('memo', '메모', e.memo, { type: 'textarea', full: true })}
+    <div class="fld full"><div class="status-line" id="expPreview"></div></div>
+    ${e.id ? `<div class="fld full"><button type="button" class="btn danger" data-act="exp-del" data-id="${esc(e.id)}">이 지출 삭제</button></div>` : ''}</div>`, {
+    onMount(f) {
+      const upd = () => { const d = Object.fromEntries(new FormData(f)), k = toKrw(d, t); $('#expPreview').textContent = `≈ ${won(k)}${d.split === '__all' ? ` · 1인 ${won(k / mem.length)}` : ''}`; };
+      f.addEventListener('input', upd); f.addEventListener('change', upd); upd();
+    },
+    onSubmit(d) {
+      const amount = Number(d.amount);
+      if (!d.title.trim() || !(amount > 0)) { toast('내용과 금액을 입력해 주세요'); return false; }
+      LS.set('tp_lastcur_' + t.id, d.cur);
+      put('expenses', { ...e, ...d, title: d.title.trim(), amount, day: Number(d.day) || 0, id: e.id || uid(), createdAt: e.createdAt || Date.now(), updatedAt: Date.now() });
+      toast(e.id ? '수정했어요' : '지출을 추가했어요');
+    },
+  });
+}
+function parsePrice(s = '', t) {
+  const m = String(s).match(/\d[\d,]*(?:\.\d+)?/); if (!m) return null;
+  const amount = Number(m[0].replace(/,/g, ''));
+  const cur = /엔|¥|円|JPY/i.test(s) ? 'JPY' : /\$|달러|USD/i.test(s) ? 'USD' : /€|유로|EUR/i.test(s) ? 'EUR' : 'KRW';
+  return { amount, cur: cur === 'KRW' || currencies(t).some((c) => c.code === cur) ? cur : 'KRW', per: /1인|인당/.test(s) };
+}
+function rateForm() {
+  const t = trip();
+  const rows = (list) => list.map((c, i) => `<div class="cur-row" data-i="${i}">
+      <select name="code${i}" aria-label="통화">${CUR_PRESETS.map(([k, nm]) => `<option value="${k}" ${k === c.code ? 'selected' : ''}>${nm} (${k})</option>`).join('')}${CUR_PRESETS.some(([k]) => k === c.code) ? '' : `<option value="${esc(c.code)}" selected>${esc(c.name)} (${esc(c.code)})</option>`}</select>
+      <span class="eq">${fmtN(c.unit)}${esc(c.name)} =</span>
+      <input name="rate${i}" type="number" step="any" inputmode="decimal" value="${c.rate ? +(c.rate * c.unit).toFixed(2) : ''}" aria-label="원화 금액"><span>원</span>
+      ${list.length > 1 ? `<button type="button" class="icon-btn" data-cur-del="${i}" aria-label="삭제">✕</button>` : ''}</div>`).join('');
+  let list = currencies(t).map((c) => ({ ...c }));
+  openSheet('💱 통화·환율 설정', `<p class="hint">여행에서 쓰는 통화를 모두 추가하세요. 지출을 적을 때 통화를 고르면 원화로 자동 환산돼요.</p>
+    <div id="curRows"></div>
+    <div class="links"><button type="button" class="btn" id="curAdd">+ 통화 추가</button><button type="button" class="btn dark" id="curFetch">🔄 최신 환율 불러오기</button></div>
+    <p class="hint" id="curNote">환율은 언제든 고칠 수 있어요. 바꾸면 기존 지출도 새 환율로 다시 계산돼요.</p>`, {
+    onMount(f) {
+      const read = () => { list = list.map((c, i) => { const code = f.elements['code' + i]?.value || c.code, p = CUR_PRESETS.find(([k]) => k === code); const unit = p ? p[2] : c.unit, name = p ? p[1] : c.name; const v = Number(f.elements['rate' + i]?.value); return { code, name, unit, rate: code !== c.code && !c.fetched ? 0 : v > 0 ? v / unit : 0 }; }); };
+      const draw = () => { $('#curRows').innerHTML = rows(list); };
+      draw();
+      f.addEventListener('change', (e) => { if (e.target.name?.startsWith('code')) { read(); draw(); } });
+      f.addEventListener('click', (e) => { const b = e.target.closest('[data-cur-del]'); if (b) { read(); list.splice(+b.dataset.curDel, 1); draw(); } });
+      $('#curAdd').onclick = () => { read(); const next = CUR_PRESETS.find(([k]) => !list.some((c) => c.code === k)); list.push({ code: next[0], name: next[1], unit: next[2], rate: 0 }); draw(); };
+      $('#curFetch').onclick = async () => {
+        read(); $('#curNote').textContent = '불러오는 중…';
+        try {
+          const j = await (await fetch('https://open.er-api.com/v6/latest/KRW')).json();
+          if (j.result !== 'success') throw new Error('응답 오류');
+          list = list.map((c) => (j.rates[c.code] ? { ...c, rate: 1 / j.rates[c.code], fetched: true } : c)); draw();
+          $('#curNote').textContent = `✅ ${new Date(j.time_last_update_unix * 1000).toLocaleDateString('ko-KR')} 기준 환율을 불러왔어요 (ExchangeRate-API). 환전한 실제 환율로 고쳐도 돼요.`;
+        } catch (err) { $('#curNote').textContent = '환율을 불러오지 못했어요. 직접 입력해 주세요. (' + err.message + ')'; }
+      };
+    },
+    async onSubmit(_, f) {
+      const codes = new Set();
+      const out = [];
+      for (let i = 0; i < list.length; i++) {
+        const code = f.elements['code' + i].value, p = CUR_PRESETS.find(([k]) => k === code) || [code, list[i].name, list[i].unit];
+        const v = Number(f.elements['rate' + i].value);
+        if (codes.has(code)) { toast(`${p[1]}이(가) 두 번 들어 있어요`); return false; }
+        if (!(v > 0)) { toast(`${p[1]} 환율을 입력해 주세요`); return false; }
+        codes.add(code); out.push({ code, name: p[1], unit: p[2], rate: v / p[2] });
+      }
+      await store.saveTrip({ ...t, currencies: out, updatedAt: Date.now() }).catch((e) => toast('저장 실패: ' + e.message));
+      toast('환율을 저장했어요');
+    },
+  });
 }
 
 /* ───────── 동작 ───────── */
@@ -812,6 +988,31 @@ const ACT = {
         if (!ids.length) { toast('장소를 골라 주세요'); return false; }
         ids.forEach((id) => put('stops', stopFromItem(findItem(id), S.day)));
         toast(`${ids.length}곳을 추가했어요`);
+      },
+    });
+  },
+  'exp-new': () => expForm(),
+  'exp-edit'(d) { const e = S.expenses.find((x) => x.id === d.id); if (e) expForm(e); },
+  'exp-del'(d) { if (!confirm('이 지출을 삭제할까요?')) return; del('expenses', d.id); closeSheet(); toast('삭제했어요'); },
+  'rate-edit': () => rateForm(),
+  async 'settle-copy'() {
+    const txt = settleText(trip());
+    try { await navigator.clipboard.writeText(txt); toast('정산 결과를 복사했어요. 카톡에 붙여넣어 보세요'); }
+    catch { openSheet('📋 정산 결과', `<textarea rows="12" readonly>${esc(txt)}</textarea><p class="hint">길게 눌러 복사하세요.</p>`); }
+  },
+  'exp-from-items'() {
+    const t = trip(), n = members(t).length;
+    const list = S.items.filter((i) => (i.cat === 'flight' || i.cat === 'stay') && i.status !== '제외' && parsePrice(i.price, t) && !S.expenses.some((e) => e.itemId === i.id));
+    if (!list.length) { toast('불러올 항공·숙소가 없어요 (가격이 적힌 항목만 불러와요)'); return; }
+    const calc = (i) => { const p = parsePrice(i.price, t); return { ...p, amount: p.per ? p.amount * n : p.amount }; };
+    openSheet('✈️🏨 항공·숙소 비용 불러오기', `<p class="hint">확정된 항목을 골라 주세요. ‘1인’ 가격은 ${n}명분으로 계산해요. 불러온 뒤 금액과 결제한 사람을 확인해 주세요.</p>
+      <div class="pick-list">${sortItems(list).map((i) => { const p = calc(i); return `<label><input type="checkbox" name="pick" value="${esc(i.id)}" ${i.status === '확정' ? 'checked' : ''}> <span>${CATS[i.cat].icon} ${esc(i.name)} <small class="hint">${esc(i.status || '')} · ${won(toKrw({ amount: p.amount, cur: p.cur }, t))}</small></span></label>`; }).join('')}</div>`, {
+      submitLabel: '추가',
+      onSubmit(_, f) {
+        const ids = $$('input[name=pick]:checked', f).map((x) => x.value);
+        if (!ids.length) { toast('항목을 골라 주세요'); return false; }
+        ids.forEach((id) => { const i = findItem(id), p = calc(i); put('expenses', { id: uid(), itemId: i.id, title: i.name, amount: p.amount, cur: p.cur, cat: 'stay', day: 0, payer: members(t)[0], split: '__all', memo: i.price, createdAt: Date.now() }); });
+        toast(`${ids.length}건을 추가했어요. 결제한 사람을 확인해 주세요`);
       },
     });
   },
