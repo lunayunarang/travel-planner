@@ -194,3 +194,5 @@ body.gated .tabbar{display:none}
 #errbar[hidden]{display:none}
 .cancel{font-weight:600}.cancel.ok{color:#15803d}.cancel.no{color:#b91c1c}
 .cap-tip{margin:6px 0 0}
+.res small .near{color:var(--ink);font-weight:600}
+.fld small.code{font-size:12px;color:var(--mute);min-height:1em}.fld small.code.bad{color:#b91c1c}

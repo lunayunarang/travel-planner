@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=6';
-const APP_VERSION = '6 (2026-12-17)';
+import { makeSample } from './sample.js?v=7';
+const APP_VERSION = '7 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -293,32 +293,124 @@ async function getMap(id) {
   return (maps[id] = lib === 'google' ? gMap(el) : lMap(el));
 }
 
-/* ───────── 장소 검색 (Google Places 또는 Photon) ───────── */
+/* ───────── 장소 검색 (Google Places 또는 OpenStreetMap Nominatim) ───────── */
 function biasCenter() {
   const pts = S.items.filter(hasPos).filter((i) => i.cat !== 'flight');
   if (!pts.length) return null;
   return { lat: pts.reduce((a, p) => a + p.lat, 0) / pts.length, lng: pts.reduce((a, p) => a + p.lng, 0) / pts.length };
 }
-async function searchPlaces(q) {
-  const t = trip();
-  const bias = biasCenter();
-  if ((await mapLib()) === 'google') {
-    const { Place } = await google.maps.importLibrary('places');
-    const req = { textQuery: q, fields: ['id', 'displayName', 'formattedAddress', 'location', 'rating', 'userRatingCount', 'googleMapsURI'], language: 'ko', maxResultCount: 10 };
-    if (bias) req.locationBias = { center: bias, radius: 30000 };
-    else if (t?.destination && !q.includes(t.destination)) req.textQuery = `${q} ${t.destination}`;
-    const { places } = await Place.searchByText(req);
-    return places.map((p) => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng(), rating: p.rating ?? null, reviews: p.userRatingCount ?? null, mapsUrl: p.googleMapsURI, placeId: p.id }));
+const NOMI = 'https://nominatim.openstreetmap.org/search';
+let nomiLast = 0;
+async function nomi(params) { // 무료 서비스 이용 규칙(초당 1회)을 지키려고 요청 간격을 둡니다.
+  const wait = nomiLast + 1100 - Date.now(); if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  nomiLast = Date.now();
+  const u = new URL(NOMI);
+  for (const [k, v] of Object.entries({ format: 'jsonv2', 'accept-language': 'ko', addressdetails: 1, namedetails: 1, extratags: 1, ...params })) if (v != null) u.searchParams.set(k, v);
+  const r = await fetch(u); if (!r.ok) throw new Error(`장소 검색 서버 응답 ${r.status}`);
+  return r.json();
+}
+const distM = (a, b) => { const R = 6371e3, r = Math.PI / 180, x = (b.lng - a.lng) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r; return Math.round(Math.hypot(x, y) * R); };
+const fmtDist = (m) => (m < 1000 ? `${Math.round(m / 10) * 10}m` : `${(m / 1000).toFixed(1)}km`);
+const boxAround = (c, km) => { const dy = km / 111, dx = km / (111 * Math.cos((c.lat * Math.PI) / 180)); return `${c.lng - dx},${c.lat + dy},${c.lng + dx},${c.lat - dy}`; };
+// 종류별: 검색어에서 빼낼 일반 단어, 지역 안에서 찾을 분류, 결과로 인정할 OSM 분류
+const CAT_SEARCH = {
+  stay: { words: /호텔|숙소|숙박|게스트\s?하우스|호스텔|료칸|모텔|리조트|민박|에어비앤비|레지던스|hotels?|hostels?|guest\s?house|ryokan|motel|resort|ホテル|旅館|宿/gi,
+    phrases: ['hotel', 'hostel', 'guest house'], ok: (c, t) => c === 'tourism' && /^(hotel|hostel|guest_house|motel|apartment|chalet)$/.test(t) },
+  food: { words: /맛집|식당|음식점|레스토랑|밥집|먹을\s?곳|restaurants?|food|eatery|レストラン|食堂/gi,
+    phrases: ['restaurant', 'fast food'], ok: (c, t) => c === 'amenity' && /^(restaurant|fast_food|food_court|pub|bar|biergarten|ice_cream)$/.test(t) },
+  cafe: { words: /카페|커피\s?숍|커피|디저트|찻집|cafes?|coffee(?:\s?shop)?|カフェ|喫茶/gi,
+    phrases: ['cafe'], ok: (c, t) => (c === 'amenity' && /^(cafe|ice_cream)$/.test(t)) || (c === 'shop' && /^(coffee|tea|pastry|bakery|confectionery)$/.test(t)) },
+  activity: { words: /관광지|관광|명소|볼거리|놀거리|가볼\s?만한\s?곳|액티비티|체험|attractions?|sightseeing|things to do|観光/gi,
+    phrases: ['attraction', 'museum', 'theme park'],
+    ok: (c, t) => (c === 'tourism' && !/^(hotel|hostel|guest_house|motel|apartment|chalet|information|camp_site|caravan_site)$/.test(t)) || (c === 'leisure' && /^(park|garden|water_park|amusement_arcade|stadium|sports_centre|nature_reserve|beach_resort|marina)$/.test(t)) || c === 'historic' || (c === 'amenity' && /^(theatre|cinema|arts_centre|planetarium|place_of_worship|karaoke_box|casino|nightclub)$/.test(t)) || (c === 'natural' && /^(beach|peak|volcano|waterfall|cave_entrance)$/.test(t)) },
+};
+// 음식 종류 → OSM cuisine 값 (식당 목록을 받아서 이 종류만 남김)
+const CUISINE = [[/라멘|ラーメン|ramen/i, 'ramen'], [/스시|초밥|寿司|すし|sushi/i, 'sushi'], [/야키니쿠|焼肉|yakiniku|고기|바베큐|bbq/i, 'yakiniku|barbecue|korean'], [/우동|udon|うどん/i, 'udon'], [/소바|soba|そば|蕎麦/i, 'soba'],
+  [/돈카츠|돈가스|とんかつ|tonkatsu/i, 'tonkatsu'], [/이자카야|居酒屋|izakaya/i, 'izakaya|japanese'], [/텐동|덴푸라|튀김|天ぷら|tempura/i, 'tempura'], [/규동|덮밥|丼|gyudon|donburi/i, 'donburi|gyudon|beef_bowl'],
+  [/오코노미야키|お好み焼き|okonomiyaki/i, 'okonomiyaki'], [/야키토리|焼き鳥|yakitori/i, 'yakitori'], [/카레|カレー|curry/i, 'curry'], [/쌀국수|pho/i, 'vietnamese'], [/피자|pizza/i, 'pizza'], [/버거|햄버거|burger/i, 'burger'],
+  [/빵|베이커리|bakery|パン/i, 'bakery'], [/한식|korean/i, 'korean'], [/중식|중국|chinese/i, 'chinese'], [/태국|thai/i, 'thai'], [/이탈리안|파스타|italian|pasta/i, 'italian']];
+const AREA_CAT = /^(place|boundary|railway|public_transport|highway|landuse|aeroway)$/;
+function osmToResult(x, center) {
+  const n = x.namedetails || {}, a = x.address || {};
+  const local = n.name || x.name, ko = n['name:ko'];
+  const name = ko && local && ko !== local ? `${ko} (${local})` : ko || x.name || local || '';
+  const lat = Number(x.lat), lng = Number(x.lon);
+  const dist = center ? distM(center, { lat, lng }) : null;
+  const address = [a.road, a.neighbourhood || a.quarter, a.suburb || a.city_district, a.city || a.town || a.village].filter(Boolean).join(', ') || x.display_name?.split(',').slice(1, 4).join(',').trim() || '';
+  return { name, address, lat, lng, dist, note: [x.extratags?.cuisine?.replace(/_/g, ' '), dist != null && fmtDist(dist)].filter(Boolean).join(' · '),
+    mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(local || name)}%20${lat},${lng}` };
+}
+async function tripCenter() {
+  const b = biasCenter(); if (b) return b;
+  const t = trip(); if (!t?.destination) return null;
+  if (S._destC?.q === t.destination) return S._destC.c;
+  const [x] = await nomi({ q: t.destination, limit: 1 }).catch(() => []);
+  const c = x ? { lat: Number(x.lat), lng: Number(x.lon) } : null;
+  S._destC = { q: t.destination, c }; return c;
+}
+// 검색 탭: 고른 종류(숙소·식당·액티비티·카페)만 보여줌
+async function searchCategory(q, cat) {
+  const cs = CAT_SEARCH[cat];
+  if ((await mapLib()) === 'google') return googleSearch(q, cat);
+  const cuisine = cat === 'food' ? CUISINE.find(([rx]) => rx.test(q)) : null;
+  let rest = q.replace(cs.words, ' ');
+  if (cuisine) rest = rest.replace(cuisine[0], ' ');
+  rest = rest.replace(/근처|주변|부근|인근|쪽|에서|가까운|추천|near|around/gi, ' ').replace(/\s+/g, ' ').trim();
+  const center0 = await tripCenter();
+  const view = center0 ? boxAround(center0, 60) : undefined;
+  let area = null, named = [], areaMsg = '';
+  if (rest) {
+    const words = rest.split(' ');
+    const tries = [rest, rest.replace(/\s?(역|station|駅)$/i, ''), rest.replace(/([가-힣])역$/, '$1 역'), words.length > 1 && words.slice(0, -1).join(' '), words.length > 1 && words[0]].filter((v, i, a) => v && a.indexOf(v) === i);
+    for (const t of tries) {
+      const rs = await nomi({ q: t, limit: 10, viewbox: view });
+      named = rs.filter((x) => cs.ok(x.category, x.type));
+      area = rs.find((x) => AREA_CAT.test(x.category) || (x.place_rank && x.place_rank <= 22)) || (named.length ? null : rs[0]);
+      if (named.length || area) break;
+    }
+    if (!area && !named.length) return { results: [], msg: `‘${rest}’ 위치를 찾지 못했어요. 영어(예: Shibuya)나 일본어로 써 보거나, 역·동네 이름만 넣어 보세요.` };
   }
-  const u = new URL('https://photon.komoot.io/api/');
-  u.searchParams.set('q', bias || !t?.destination ? q : `${q} ${t.destination}`); u.searchParams.set('limit', '10');
-  if (bias) { u.searchParams.set('lat', bias.lat); u.searchParams.set('lon', bias.lng); }
-  const j = await (await fetch(u)).json();
-  return (j.features || []).map((f) => {
-    const p = f.properties, [lng, lat] = f.geometry.coordinates;
-    return { name: p.name || p.street || q, address: [p.housenumber, p.street, p.district, p.city, p.country].filter(Boolean).join(', '), lat, lng, kind: p.osm_value,
-      mapsUrl: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` };
-  });
+  const c = area ? { lat: Number(area.lat), lng: Number(area.lon) } : named.length ? null : center0;
+  let near = [];
+  if (c) {
+    const bb = area?.boundingbox?.map(Number);
+    const span = bb ? distM({ lat: bb[0], lng: bb[2] }, { lat: bb[1], lng: bb[3] }) / 1000 : 0;
+    const km = Math.min(Math.max(span / 2, 1.2), 4);
+    const box = boxAround(c, km);
+    for (const ph of cuisine ? ['restaurant', 'fast food'] : cs.phrases) {
+      const rs = await nomi({ q: ph, limit: 40, viewbox: box, bounded: 1 }).catch(() => []);
+      near.push(...rs.filter((x) => cs.ok(x.category, x.type)));
+    }
+    if (cuisine) near = near.filter((x) => new RegExp(cuisine[1], 'i').test(x.extratags?.cuisine || '') || cuisine[0].test(x.name || ''));
+    areaMsg = area ? `‘${area.namedetails?.['name:ko'] || area.name}’ 주변 ${km < 2 ? '' : '약 ' + Math.round(km) + 'km 안의 '}` : '여행지 주변 ';
+  } else if (!rest) return { results: [], msg: '찾을 지역을 함께 넣어 주세요. 예) 신주쿠 숙소' };
+  const seen = new Set(), out = [];
+  for (const x of [...named, ...near]) {
+    const k = x.osm_type + x.osm_id; if (seen.has(k) || !(x.namedetails?.name || x.name)) continue; seen.add(k);
+    out.push(osmToResult(x, c || center0));
+  }
+  if (c) out.sort((a, b) => (named.some((n) => n.lat == a.lat) ? -1 : 0) - (named.some((n) => n.lat == b.lat) ? -1 : 0) || a.dist - b.dist);
+  const label = cuisine ? q.match(cuisine[0])[0] : CATS[cat].label;
+  return { results: out.slice(0, 30), msg: out.length ? `${areaMsg}${label} ${out.length}곳${c ? ' · 가까운 순' : ''}` : `${areaMsg}${label}을(를) 찾지 못했어요. 지역을 바꾸거나 이름으로 검색해 보세요.` };
+}
+const G_TYPE = { stay: 'lodging', food: 'restaurant', cafe: 'cafe', activity: 'tourist_attraction' };
+async function googleSearch(q, cat) {
+  const t = trip(), bias = biasCenter();
+  const { Place } = await google.maps.importLibrary('places');
+  const req = { textQuery: q, fields: ['id', 'displayName', 'formattedAddress', 'location', 'rating', 'userRatingCount', 'googleMapsURI'], language: 'ko', maxResultCount: 20 };
+  if (cat) { req.includedType = G_TYPE[cat]; req.useStrictTypeFiltering = true; }
+  if (bias) req.locationBias = { center: bias, radius: 30000 };
+  else if (t?.destination && !q.includes(t.destination)) req.textQuery = `${q} ${t.destination}`;
+  const { places } = await Place.searchByText(req);
+  const results = places.map((p) => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng(), rating: p.rating ?? null, reviews: p.userRatingCount ?? null, mapsUrl: p.googleMapsURI, placeId: p.id }));
+  return cat ? { results, msg: results.length ? `${CATS[cat].label} ${results.length}곳` : '' } : results;
+}
+// 위치 칸: 종류 상관없이 장소 하나 찾기
+async function searchPlaces(q) {
+  if ((await mapLib()) === 'google') return googleSearch(q);
+  const c = await tripCenter().catch(() => null);
+  const rs = await nomi({ q, limit: 10, viewbox: c ? boxAround(c, 60) : undefined });
+  return rs.map((x) => osmToResult(x, c));
 }
 const gmapsSearch = (q) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
 const itemMapUrl = (o) => safeUrl(o.mapsUrl) || (o.placeId ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.name || '')}&query_place_id=${o.placeId}` : hasPos(o) ? gmapsSearch(`${o.lat},${o.lng}`) : o.address ? gmapsSearch(o.address) : '');
@@ -366,23 +458,25 @@ function renderSearch() {
   if (!t) { box.innerHTML = noTrip(); return; }
   const c = CATS[S.cat];
   const f = LS.get('tp_flight', { from: 'ICN', to: '', adults: t.people || 2 });
+  if (!f.to && t.destination) f.to = airportCode(t.destination) ? t.destination : '';
   if (S.cat === 'flight') {
     box.innerHTML = `<h3>✈️ 항공권 검색</h3><p class="hint">실시간 가격은 항공권 사이트에서 비교하고, 고른 항공편을 아래에 저장하세요.</p>
       <form id="flightForm" class="grid">
-        <label class="fld"><span>출발 (공항코드)</span><input name="from" value="${esc(f.from)}" placeholder="ICN" autocapitalize="characters"></label>
-        <label class="fld"><span>도착 (공항코드)</span><input name="to" value="${esc(f.to)}" placeholder="NRT" autocapitalize="characters"></label>
+        <label class="fld"><span>출발 (도시·공항)</span><input name="from" value="${esc(f.from)}" placeholder="인천 또는 ICN" list="airportList" autocomplete="off"><small class="code from-code"></small></label>
+        <label class="fld"><span>도착 (도시·공항)</span><input name="to" value="${esc(f.to)}" placeholder="도쿄 또는 NRT" list="airportList" autocomplete="off"><small class="code to-code"></small></label>
+        <datalist id="airportList">${AIRPORTS.map(([c, n, l]) => `<option value="${esc(l || n)} (${c})"></option>`).join('')}</datalist>
         <label class="fld"><span>가는 날</span><input name="d1" type="date" value="${esc(t.startDate || '')}"></label>
         <label class="fld"><span>오는 날</span><input name="d2" type="date" value="${esc(t.endDate || '')}"></label>
         <label class="fld"><span>인원</span><input name="adults" type="number" min="1" max="9" value="${esc(f.adults)}"></label>
-        <label class="fld" style="justify-content:flex-end"><button class="btn dark">검색 링크 만들기</button></label>
+        <div class="fld" style="justify-content:flex-end"><button class="btn dark">검색 링크 만들기</button></div>
       </form><div id="flightLinks" class="links"></div>
       <div class="links"><button class="btn primary" data-act="item-new" data-cat="flight">📸 캡처·직접 입력으로 저장</button></div>`;
     flightLinks();
     return;
   }
-  const ph = { stay: '예) 오쓰카역 호텔, 신주쿠 숙소', food: '예) 이케부쿠로 라멘, 스시 오마카세', activity: '예) 팀랩, 시부야 스카이', cafe: '예) 오쓰카 카페, 스페셜티 커피' }[S.cat];
+  const ph = { stay: '예) 신주쿠 숙소, 이케부쿠로 호텔', food: '예) 이케부쿠로 라멘, 신주쿠 맛집', activity: '예) 시부야 관광지, 팀랩 플래닛', cafe: '예) 신주쿠 카페, 블루보틀' }[S.cat];
   box.innerHTML = `<h3>${c.icon} ${c.label} 검색</h3>
-    <p class="hint">${settings.mapsKey ? 'Google 장소 검색' : '무료 장소 검색(OpenStreetMap)'} 결과를 눌러 바로 저장해요. ${t.destination ? `‘${esc(t.destination)}’ 주변 위주로 찾아요.` : ''}</p>
+    <p class="hint"><b>지역 + 종류</b>로 검색하면 그 주변 ${c.label}만 가까운 순으로 보여줘요. 이름으로 찾아도 돼요.${settings.mapsKey ? '' : ' (무료 OpenStreetMap 검색)'}</p>
     <form id="placeForm" class="row"><input name="q" placeholder="${ph}" value="${esc(S.lastQ?.[S.cat] || '')}" enterkeyhint="search"><button class="btn dark">검색</button></form>
     <div id="extLinks" class="links"></div>
     <div id="results" class="results"></div>
@@ -390,12 +484,37 @@ function renderSearch() {
   extLinks();
   renderResults();
 }
+// 도시·공항 이름 → 공항(도시) 코드. 도시 코드(TYO, OSA 등)는 그 도시의 모든 공항을 함께 검색해요.
+const AIRPORTS = [
+  ['ICN', '인천', '서울 인천'], ['GMP', '김포', '서울 김포'], ['SEL', '서울', '서울(인천+김포)'], ['PUS', '부산', '김해', '부산 김해'], ['CJU', '제주'], ['TAE', '대구'], ['CJJ', '청주'], ['MWX', '무안'],
+  ['TYO', '도쿄', '도쿄(나리타+하네다)'], ['NRT', '나리타', '도쿄 나리타'], ['HND', '하네다', '도쿄 하네다'], ['OSA', '오사카', '오사카(간사이+이타미)'], ['KIX', '간사이', '오사카 간사이'], ['ITM', '이타미'],
+  ['FUK', '후쿠오카'], ['CTS', '삿포로', '신치토세'], ['OKA', '오키나와', '나하'], ['NGO', '나고야'], ['KOJ', '가고시마'], ['KMJ', '구마모토'], ['OIT', '오이타'], ['MYJ', '마쓰야마'], ['TAK', '다카마쓰'], ['SDJ', '센다이'], ['HIJ', '히로시마'], ['KMQ', '고마쓰'], ['TOY', '도야마'], ['SHI', '시즈오카', '미야코'],
+  ['TPE', '타이베이', '타오위안'], ['TSA', '쑹산'], ['KHH', '가오슝'], ['RMQ', '타이중'], ['HKG', '홍콩'], ['MFM', '마카오'], ['SHA', '상하이'], ['PVG', '푸동'], ['BJS', '베이징'], ['TAO', '칭다오'], ['DLC', '다롄'], ['CTU', '청두'],
+  ['BKK', '방콕'], ['HKT', '푸껫', '푸켓'], ['CNX', '치앙마이'], ['DAD', '다낭'], ['HAN', '하노이'], ['SGN', '호찌민', '호치민'], ['CXR', '나트랑', '냐짱'], ['PQC', '푸꾸옥'], ['DLI', '달랏'],
+  ['CEB', '세부'], ['MNL', '마닐라'], ['KLO', '보라카이', '칼리보'], ['MPH', '보라카이 카티클란'], ['SIN', '싱가포르'], ['KUL', '쿠알라룸푸르'], ['BKI', '코타키나발루'], ['DPS', '발리'], ['CGK', '자카르타'], ['REP', '시엠립', '씨엠립'],
+  ['GUM', '괌'], ['SPN', '사이판'], ['HNL', '하와이', '호놀룰루'], ['LAX', 'LA', '로스앤젤레스'], ['SFO', '샌프란시스코'], ['NYC', '뉴욕'], ['SEA', '시애틀'], ['LAS', '라스베이거스'], ['YVR', '밴쿠버'], ['YYZ', '토론토'],
+  ['PAR', '파리'], ['LON', '런던'], ['ROM', '로마'], ['MIL', '밀라노'], ['BCN', '바르셀로나'], ['MAD', '마드리드'], ['FRA', '프랑크푸르트'], ['MUC', '뮌헨'], ['PRG', '프라하'], ['VIE', '빈', '비엔나'], ['ZRH', '취리히'], ['IST', '이스탄불'], ['AMS', '암스테르담'], ['LIS', '리스본'], ['BUD', '부다페스트'],
+  ['SYD', '시드니'], ['MEL', '멜버른'], ['BNE', '브리즈번'], ['AKL', '오클랜드'], ['DXB', '두바이'], ['ULN', '울란바토르'], ['TAS', '타슈켄트'], ['DEL', '델리'], ['KTM', '카트만두'],
+];
+function airportCode(v) {
+  const t = String(v || '').trim(); if (!t) return '';
+  const m = t.match(/\b([A-Za-z]{3})\b/); // "도쿄 (TYO)"처럼 코드가 들어 있으면 그대로
+  if (m && /^[A-Za-z]{3}$/.test(t)) return t.toUpperCase();
+  const k = t.replace(/\s|\(.*\)|공항|국제|airport/gi, '');
+  const hit = AIRPORTS.find(([c, ...ns]) => ns.some((n) => n.replace(/\s|\(.*\)/g, '') === k)) || AIRPORTS.find(([c, ...ns]) => ns.some((n) => k.length >= 2 && (n.includes(k) || k.includes(n.replace(/\s|\(.*\)/g, '')))));
+  return hit ? hit[0] : m ? m[1].toUpperCase() : '';
+}
+const airportName = (code) => AIRPORTS.find(([c]) => c === code)?.[1] || '';
 function flightLinks() {
   const fm = $('#flightForm'); if (!fm) return;
   const d = Object.fromEntries(new FormData(fm));
-  const from = d.from.trim().toUpperCase(), to = d.to.trim().toUpperCase(), n = Number(d.adults) || 1;
-  LS.set('tp_flight', { from, to, adults: n });
-  if (!from || !to || !d.d1) { $('#flightLinks').innerHTML = '<span class="hint">출발·도착 공항과 날짜를 입력하면 검색 링크가 만들어져요.</span>'; return; }
+  const from = airportCode(d.from), to = airportCode(d.to), n = Number(d.adults) || 1;
+  LS.set('tp_flight', { from: d.from.trim(), to: d.to.trim(), adults: n });
+  const show = (el, v, code) => { el.textContent = !v.trim() ? '' : code ? `→ ${code}${airportName(code) && !v.includes(airportName(code)) ? ' ' + airportName(code) : ''}` : '❓ 모르는 공항이에요. 공항 코드(3글자)로 넣어 주세요'; el.classList.toggle('bad', !!v.trim() && !code); };
+  show($('.from-code', fm), d.from, from); show($('.to-code', fm), d.to, to);
+  const miss = [!from && '출발', !to && '도착', !d.d1 && '가는 날'].filter(Boolean);
+  if (miss.length) { $('#flightLinks').innerHTML = `<span class="hint">${miss.join('·')}을(를) 입력하면 검색 링크가 바로 만들어져요.</span>`; return; }
+  if (d.d2 && d.d2 < d.d1) { $('#flightLinks').innerHTML = '<span class="hint">오는 날이 가는 날보다 빨라요.</span>'; return; }
   const c8 = (s) => s.replaceAll('-', ''), c6 = (s) => c8(s).slice(2);
   const links = [
     ['Google 항공편', `https://www.google.com/travel/flights?hl=ko&q=${encodeURIComponent(`Flights from ${from} to ${to} on ${d.d1}${d.d2 ? ` through ${d.d2}` : ''} ${n} adults`)}`],
@@ -403,7 +522,7 @@ function flightLinks() {
     ['네이버 항공권', `https://flight.naver.com/flights/international/${from}-${to}-${c8(d.d1)}${d.d2 ? `/${to}-${from}-${c8(d.d2)}` : ''}?adult=${n}`],
     ['트립닷컴', `https://kr.trip.com/flights/showfarefirst?dcity=${from.toLowerCase()}&acity=${to.toLowerCase()}&ddate=${d.d1}${d.d2 ? `&rdate=${d.d2}&triptype=rt` : '&triptype=ow'}&quantity=${n}`],
   ];
-  $('#flightLinks').innerHTML = links.map(([l, u]) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${l} ↗</a>`).join('');
+  $('#flightLinks').innerHTML = `<span class="hint">${from} → ${to} · ${d.d1.slice(5).replace('-', '/')}${d.d2 ? ' ~ ' + d.d2.slice(5).replace('-', '/') : ' 편도'} · ${n}명</span>` + links.map(([l, u]) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${l} ↗</a>`).join('');
 }
 function extLinks() {
   const el = $('#extLinks'); if (!el) return;
@@ -424,11 +543,11 @@ function extLinks() {
 }
 function renderResults() {
   const el = $('#results'); if (!el) return;
-  if (S.searching) { el.innerHTML = '<p class="hint">검색 중…</p>'; return; }
-  if (!S.results.length) { el.innerHTML = S.searched ? '<p class="hint">결과가 없어요. 지역명을 함께 넣어 보거나 구글 지도 링크로 찾아보세요.</p>' : ''; return; }
-  el.innerHTML = S.results.map((r, i) => {
+  if (S.searching) { el.innerHTML = `<p class="hint">${CATS[S.cat].label}만 골라서 찾는 중… (몇 초 걸려요)</p>`; return; }
+  if (!S.results.length) { el.innerHTML = S.searched ? `<p class="hint">${esc(S.searchMsg || '결과가 없어요.')}</p>` : ''; return; }
+  el.innerHTML = (S.searchMsg ? `<p class="hint">${esc(S.searchMsg)}</p>` : '') + S.results.map((r, i) => {
     const saved = S.items.some((it) => it.cat === S.cat && ((r.placeId && it.placeId === r.placeId) || it.name === r.name));
-    return `<div class="res"><div><b>${esc(r.name)}</b><small>${r.rating ? `★ ${r.rating} (${r.reviews ?? 0}) · ` : ''}${esc(r.address)}</small></div>
+    return `<div class="res"><div><b>${esc(r.name)}</b><small>${r.rating ? `★ ${r.rating} (${r.reviews ?? 0}) · ` : ''}${r.note ? `<b class="near">${esc(r.note)}</b> · ` : ''}${esc(r.address)}</small></div>
       <button class="btn sm ${saved ? '' : 'primary'}" data-act="save-result" data-i="${i}" ${saved ? 'disabled' : ''}>${saved ? '저장됨' : '+ 저장'}</button></div>`;
   }).join('');
 }
@@ -1246,7 +1365,8 @@ const ACT = {
   },
   'save-result'(d) {
     const r = S.results[Number(d.i)]; if (!r) return;
-    put('items', { ...r, cat: S.cat, status: '후보', id: uid(), createdAt: Date.now() });
+    const { dist, note, ...keep } = r;
+    put('items', { ...keep, cat: S.cat, status: '후보', id: uid(), createdAt: Date.now() });
     toast(`‘${r.name}’ 저장했어요`);
   },
   'stop-new': () => stopForm(),
@@ -1353,6 +1473,8 @@ document.addEventListener('click', (e) => {
   const fn = ACT[b.dataset.act]; if (!fn) return;
   e.preventDefault(); fn(b.dataset, b, e);
 });
+document.addEventListener('input', (e) => { if (e.target.form?.id === 'flightForm') flightLinks(); });
+document.addEventListener('change', (e) => { if (e.target.form?.id === 'flightForm') flightLinks(); });
 document.addEventListener('submit', async (e) => {
   const f = e.target;
   if (f.id === 'flightForm') { e.preventDefault(); flightLinks(); }
@@ -1361,7 +1483,8 @@ document.addEventListener('submit', async (e) => {
     const q = f.elements.q.value.trim(); if (!q) return;
     (S.lastQ ||= {})[S.cat] = q;
     S.searching = true; renderResults(); extLinks();
-    try { S.results = await searchPlaces(q); } catch (err) { S.results = []; toast('검색 실패: ' + err.message); }
+    S.searchMsg = '';
+    try { const r = await searchCategory(q, S.cat); S.results = r.results; S.searchMsg = r.msg; } catch (err) { S.results = []; S.searchMsg = '검색 실패: ' + err.message; }
     S.searching = false; S.searched = true; renderResults();
   }
   if (f.id === 'syncForm') {
