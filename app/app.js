@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=14';
-const APP_VERSION = '14 (2026-12-18)';
+import { makeSample } from './sample.js?v=15';
+const APP_VERSION = '15 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -164,7 +164,11 @@ function cloudStore({ F, fs }, space) {
         let snap = await F.getDoc(ref);
         if (!snap.exists()) { await F.setDoc(ref, { admins: [me], creators: [] }); snap = await F.getDoc(ref); }
         const d = snap.data() || {};
-        return { known: true, admin: (d.admins || []).includes(me), creators: d.creators || [] };
+        let admin = (d.admins || []).includes(me);
+        if (!admin) { // 규칙에 관리자로 적힌 두 번째 계정이면 저장이 성공해요
+          try { await F.setDoc(ref, { admins: [...(d.admins || []), me] }, { merge: true }); admin = true; } catch {}
+        }
+        return { known: true, admin, creators: d.creators || [] };
       } catch { return { known: false, admin: false, creators: [] }; }
     },
     saveAccess: (creators) => F.setDoc(F.doc(fs, 'config', 'access'), { creators }, { merge: true }),
