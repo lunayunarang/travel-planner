@@ -202,3 +202,4 @@ body.gated .tabbar{display:none}
 .chips.sort{flex-wrap:wrap;padding:6px 0 0}
 details.sub{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
 details.sub summary{font-size:13px;color:var(--mute);cursor:pointer}
+.chip.warn:not(.on){border-color:#f59e0b;color:#b45309;background:#fffbeb}

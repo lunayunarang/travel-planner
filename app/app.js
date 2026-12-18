@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=11';
-const APP_VERSION = '11 (2026-12-18)';
+import { makeSample } from './sample.js?v=12';
+const APP_VERSION = '12 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -585,7 +585,7 @@ function factRows(o) {
 function itemCard(o, { compact = false } = {}) {
   const c = CATS[o.cat] || CATS.activity;
   const mapU = itemMapUrl(o), url = safeUrl(o.url);
-  const inPlan = S.stops.filter((s) => s.itemId === o.id).map((s) => (s.day ? `${s.day}일차` : '미정'));
+  const inPlan = S.stops.filter((s) => s.itemId === o.id).map((s) => (s.day ? `${s.day}일차` : '일차 밖'));
   return `<article class="card ${o.status === '제외' ? 'off' : ''}" style="--c:${c.color}" id="it-${esc(o.id)}">
     <div class="card-top"><div><h4>${c.icon} ${esc(o.name)}</h4>
       <div class="sub">${o.rating ? `★ ${esc(o.rating)}${o.reviews ? ` (${esc(o.reviews)})` : ''} · ` : ''}${esc(o.address || (hasPos(o) ? '' : '위치 미지정'))}</div></div>
@@ -653,13 +653,13 @@ async function renderPlan() {
   if (!t) { $('#dayTabs').innerHTML = ''; $('#dayHead').innerHTML = ''; $('#dayTools').innerHTML = ''; $('#stopList').innerHTML = noTrip(); $('#mapDay').hidden = true; return; }
   $('#mapDay').hidden = false;
   const days = tripDays(t), n = days.length, today = ymd(new Date());
-  if (S.day > n) S.day = 1;
   const unassigned = dayStops(0).length;
+  if (S.day > n || (S.day === 0 && !unassigned && n)) S.day = n ? 1 : 0;
   $('#dayTabs').innerHTML = days.map((d) => `<button class="chip ${S.day === d.n ? 'on' : ''} ${d.ymd === today ? 'today' : ''}" data-act="day" data-day="${d.n}">${d.n}일차<small>${d.sub} · ${dayStops(d.n).length}</small></button>`).join('')
-    + `<button class="chip ${S.day === 0 ? 'on' : ''}" data-act="day" data-day="0">미정<small>날짜 없음 · ${unassigned}</small></button>`;
+    + (unassigned || !n ? `<button class="chip warn ${S.day === 0 ? 'on' : ''}" data-act="day" data-day="0">⚠️ 일차 밖<small>다시 정하기 · ${unassigned}</small></button>` : ''); // 여행 기간을 줄였을 때만 나타남
   const cur = days.find((d) => d.n === S.day);
   const list = dayStops(S.day), pts = list.filter(hasPos);
-  $('#dayHead').innerHTML = `<h2>${S.day ? `${S.day}일차<small>${cur.sub}</small>` : '날짜 미정<small>일차를 정하지 않은 일정</small>'}</h2><span class="hint">${list.length}곳${pts.length > 1 ? ` · 직선 약 ${pts.slice(1).reduce((a, p, i) => a + km(pts[i], p), 0).toFixed(1)}km` : ''}</span>`;
+  $('#dayHead').innerHTML = `<h2>${S.day ? `${S.day}일차<small>${cur.sub}</small>` : '일차 밖 일정<small>여행 기간이 바뀌어 밀려난 일정이에요. 수정에서 일차를 다시 골라 주세요</small>'}</h2><span class="hint">${list.length}곳${pts.length > 1 ? ` · 직선 약 ${pts.slice(1).reduce((a, p, i) => a + km(pts[i], p), 0).toFixed(1)}km` : ''}</span>`;
   const routeUrl = pts.length > 1 ? `https://www.google.com/maps/dir/${pts.map((p) => `${p.lat},${p.lng}`).join('/')}` : '';
   $('#dayTools').innerHTML = `<button class="btn primary" data-act="stop-new">+ 일정 추가</button>
     <button class="btn" data-act="stop-from-items">⭐ 저장한 장소에서</button>
@@ -679,7 +679,7 @@ async function renderPlan() {
           ${mapU ? `<a class="btn sm" href="${esc(mapU)}" target="_blank" rel="noopener">구글맵 ↗</a>` : ''}
           <button class="btn sm" data-act="stop-edit" data-id="${esc(s.id)}">수정</button><button class="btn sm danger" data-act="stop-del" data-id="${esc(s.id)}">삭제</button></div>
       </article>${leg}</li>`;
-  }).join('') : `<div class="empty">${S.day ? `${S.day}일차` : '미정'} 일정이 비어 있어요.<br>‘+ 일정 추가’ 또는 ‘저장한 장소에서’를 눌러 채워 보세요.</div>`;
+  }).join('') : `<div class="empty">${S.day ? `${S.day}일차` : '일차 밖'} 일정이 비어 있어요.<br>‘+ 일정 추가’ 또는 ‘저장한 장소에서’를 눌러 채워 보세요.</div>`;
   if (S.tab !== 'plan') return;
   const m = await getMap('mapDay'); if (!m) return;
   m.set(pts.map((p, i) => ({ lat: p.lat, lng: p.lng, label: i + 1, color: (STOP_CATS[p.cat] || STOP_CATS.memo).color, title: p.title, id: p.id })), { path: true });
@@ -1079,12 +1079,12 @@ function syncStopsFromItem(o) {
     if (hasPos(o) && (s.lat !== o.lat || s.lng !== o.lng)) put('stops', { ...s, lat: o.lat, lng: o.lng, address: o.address || '', mapsUrl: o.mapsUrl || '', placeId: o.placeId || '' });
   }
 }
-function dayOpts() { return [...tripDays(trip()).map((d) => [d.n, `${d.n}일차 · ${d.sub}`]), [0, '미정']]; }
+function dayOpts(withNone = false) { const ds = tripDays(trip()).map((d) => [d.n, `${d.n}일차 · ${d.sub}`]); return withNone || !ds.length ? [...ds, [0, '일차 밖']] : ds; }
 function nextOrder(day) { const n = tripDays(trip()).length; return Math.max(0, ...S.stops.filter((s) => dayOf(s, n) === day).map((s) => s.order || 0)) + 1; }
 function stopForm(stop = {}) {
   openSheet(stop.id ? '✏️ 일정 수정' : '📍 일정 추가', `<div class="grid">
     ${fld('title', '제목', stop.title, { req: true, full: true, ph: '예) 팀랩 플래닛, 츠케멘 점심' })}
-    ${fld('day', '일차', stop.id ? dayOf(stop, tripDays(trip()).length) : S.day, { opts: dayOpts() })}
+    ${fld('day', '일차', stop.id ? dayOf(stop, tripDays(trip()).length) : S.day || 1, { opts: dayOpts(!!stop.id && !dayOf(stop, tripDays(trip()).length)) })}
     ${fld('time', '시간', stop.time, { type: 'time' })}
     ${fld('cat', '종류', stop.cat || 'activity', { opts: Object.entries(STOP_CATS).map(([k, c]) => [k, `${c.icon} ${c.label}`]), full: true })}
     ${fld('memo', '메모', stop.memo, { type: 'textarea', full: true, ph: '예약번호, 준비물, 지출, 후기' })}
@@ -1095,7 +1095,7 @@ function stopForm(stop = {}) {
       const moved = !stop.id || dayOf(stop, tripDays(trip()).length) !== day;
       put('stops', { ...stop, ...d, ...posFields(d), title: d.title.trim(), day, order: moved ? nextOrder(day) : stop.order, id: stop.id || uid(), createdAt: stop.createdAt || Date.now(), updatedAt: Date.now() });
       if (moved && stop.id) { S.day = day; }
-      toast(stop.id ? '수정했어요' : `${day ? day + '일차' : '미정'}에 추가했어요`);
+      toast(stop.id ? '수정했어요' : `${day ? day + '일차' : '일차 밖'}에 추가했어요`);
     }, onMount: bindLoc,
   });
 }
@@ -1120,7 +1120,7 @@ function tripForm(t = {}) {
         if (d.endDate < d.startDate) { $('#dayPreview').textContent = '⚠️ 도착일이 출발일보다 빨라요'; return; }
         const days = tripDays(d), old = t.id ? tripDays(t).length : 0;
         const lost = old > days.length ? S.stops.filter((s) => (Number(s.day) || 0) > days.length).length : 0;
-        $('#dayPreview').innerHTML = `📅 ${esc(rangeText(d))} → 일정 탭에 <b>${days.length}개 일차</b>가 만들어져요<br><small>${days.slice(0, 7).map((x) => `${x.n}일차 ${x.sub}`).join(' · ')}${days.length > 7 ? ' …' : ''}</small>${lost ? `<br>⚠️ 줄어든 기간의 일정 ${lost}개는 ‘미정’으로 옮겨져요` : ''}`;
+        $('#dayPreview').innerHTML = `📅 ${esc(rangeText(d))} → 일정 탭에 <b>${days.length}개 일차</b>가 만들어져요<br><small>${days.slice(0, 7).map((x) => `${x.n}일차 ${x.sub}`).join(' · ')}${days.length > 7 ? ' …' : ''}</small>${lost ? `<br>⚠️ 줄어든 기간의 일정 ${lost}개는 ‘일차 밖’으로 옮겨져요` : ''}`;
       };
       f.addEventListener('input', upd); upd();
     },
@@ -1385,7 +1385,7 @@ const ACT = {
           const b = e.target.closest('[data-pickday]'); if (!b) return;
           const day = Number(b.dataset.pickday);
           put('stops', stopFromItem(o, day, f.elements.time.value)); closeSheet();
-          toast(`${day ? day + '일차' : '미정'}에 추가했어요`);
+          toast(`${day ? day + '일차' : '일차 밖'}에 추가했어요`);
         });
       },
     });
@@ -1415,7 +1415,7 @@ const ACT = {
   'stop-from-items'() {
     if (!S.items.length) { toast('먼저 ‘검색·저장’ 탭에서 장소를 저장해 주세요'); return; }
     const list = sortItems(S.items.filter((i) => i.status !== '제외'));
-    openSheet(`⭐ 저장한 장소 → ${S.day ? S.day + '일차' : '미정'}`, `<div class="pick-list">${list.map((o) => `<label><input type="checkbox" name="pick" value="${esc(o.id)}"> <span>${CATS[o.cat]?.icon || ''} ${esc(o.name)} <small class="hint">${esc(o.status || '')}</small></span></label>`).join('')}</div>`, {
+    openSheet(`⭐ 저장한 장소 → ${S.day ? S.day + '일차' : '일차 밖'}`, `<div class="pick-list">${list.map((o) => `<label><input type="checkbox" name="pick" value="${esc(o.id)}"> <span>${CATS[o.cat]?.icon || ''} ${esc(o.name)} <small class="hint">${esc(o.status || '')}</small></span></label>`).join('')}</div>`, {
       submitLabel: '추가',
       onSubmit(_, f) {
         const ids = $$('input[name=pick]:checked', f).map((x) => x.value);
