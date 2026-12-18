@@ -14,5 +14,5 @@ window.TRAVEL_CONFIG = {
 
   // Google Cloud 콘솔에서 만든 지도 키 (Maps JavaScript API + Places API (New) 사용 설정)
   // 비워 두면 무료 지도(OpenStreetMap)와 무료 장소검색(Photon)으로 동작해요.
-  googleMapsApiKey: '',
+  googleMapsApiKey: 'AIzaSyCcZEVZGTPiTAThWPH6KNsRS4MzhnfD46M',
 };
