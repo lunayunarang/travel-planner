@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=16';
-const APP_VERSION = '16 (2026-12-18)';
+import { makeSample } from './sample.js?v=17';
+const APP_VERSION = '17 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
