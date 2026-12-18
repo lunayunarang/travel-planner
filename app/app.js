@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=15';
-const APP_VERSION = '15 (2026-12-18)';
+import { makeSample } from './sample.js?v=16';
+const APP_VERSION = '16 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -168,9 +168,10 @@ function cloudStore({ F, fs }, space) {
         if (!admin) { // 규칙에 관리자로 적힌 두 번째 계정이면 저장이 성공해요
           try { await F.setDoc(ref, { admins: [...(d.admins || []), me] }, { merge: true }); admin = true; } catch {}
         }
-        return { known: true, admin, creators: d.creators || [] };
-      } catch { return { known: false, admin: false, creators: [] }; }
+        return { known: true, admin, creators: d.creators || [], space: d.space || '' };
+      } catch { return { known: false, admin: false, creators: [], space: '' }; }
     },
+    saveSpace: (space) => F.setDoc(F.doc(fs, 'config', 'access'), { space }, { merge: true }),
     saveAccess: (creators) => F.setDoc(F.doc(fs, 'config', 'access'), { creators }, { merge: true }),
     async claimLegacy() { // 관리자만: 목록 없는 예전 여행을 내 여행으로 표시
       const me = myEmail(); let n = 0;
@@ -213,19 +214,28 @@ function setSync(cls, msg) { const el = $('#sync'); el.className = 'sync ' + cls
 async function connect() {
   unsubTrips?.(); unsubTrip?.(); unsubTrip = null; watchingId = null;
   store = null;
-  if (settings.firebase && settings.space) {
+  if (settings.firebase && (settings.space || CFG.firebase)) {
     try {
       const fb = await initFirebase(settings.firebase);
       const user = fb.auth.currentUser;
       if (!user) { setSync('err', '로그인 필요'); showGate('login'); return; }
       hideGate();
-      store = cloudStore(fb, settings.space);
+      store = cloudStore(fb, settings.space || '_');
       ACCESS = await store.loadAccess();
+      // 초대 링크에 코드를 넣지 않아도 되도록, 공유 공간 코드는 데이터베이스에 저장해 둬요.
+      if (!settings.space) {
+        let sp = ACCESS.space;
+        if (!sp && ACCESS.admin) sp = newCode();
+        if (!sp) { store = null; setSync('err', '관리자가 아직 앱을 열지 않았어요'); toast('관리자가 앱을 한 번 연 다음 다시 열어 주세요'); throw Object.assign(new Error('공유 공간 없음'), { code: 'no-space' }); }
+        LS.set('tp_settings', { ...LS.get('tp_settings', {}), space: sp }); settings = loadSettings();
+        store = cloudStore(fb, settings.space);
+      }
+      if (ACCESS.admin && !ACCESS.space) store.saveSpace(settings.space).then(() => { ACCESS.space = settings.space; }).catch(console.warn);
       if (ACCESS.admin) store.claimLegacy().then((n) => n && toast(`예전 여행 ${n}개를 내 여행으로 표시했어요`)).catch(console.warn);
       setSync('cloud', `실시간 동기화 중 · ${user.email} · 공유 코드 ${settings.space}`);
     } catch (e) {
       console.error(e);
-      toast('동기화 연결 실패 — 이 기기에만 저장돼요');
+      if (e.code !== 'no-space') toast('동기화 연결 실패 — 이 기기에만 저장돼요');
       store = null; setSync('err', '연결 실패: ' + (e.code || e.message) + ' → 이 기기에만 저장 중');
     }
   }
@@ -748,7 +758,7 @@ function renderTrips() {
 function renderSettings() {
   const el = $('#settingsBox'); if (!el) return;
   const cloud = store?.mode === 'cloud';
-  const invite = settings.space ? `${location.origin}${location.pathname}#join=${settings.space}` : '';
+  const invite = appUrl();
   const localHas = Object.keys(LS.get('tp_local_v1', { trips: {} }).trips || {}).length;
   const builtIn = !!CFG.firebase; // 앱에 Firebase 설정이 들어 있으면 입력 칸을 숨김
   const form = `<form id="syncForm" class="grid" style="margin-top:10px">
@@ -1189,13 +1199,17 @@ function tripForm(t = {}) {
   });
 }
 
+const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
+const appUrl = () => location.origin + location.pathname;
+const inviteText = (t) => [`✈️ ‘${t.title}’에 초대했어요`, t.startDate ? `📅 ${rangeText(t)}` : '', '', '👇 초대받은 Gmail로 로그인하면 바로 보여요', appUrl()].filter((x, i) => x || i === 2).join('\n');
+
 /* ───────── 함께 보는 사람 ───────── */
 const normEmail = (v) => { const e = String(v || '').trim().toLowerCase(); return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : ''; };
 function peopleSheet(id) {
   const t = S.trips.find((x) => x.id === id); if (!t) return;
   const own = isOwner(t), me = myEmail();
   const emails = t.memberEmails || [];
-  const invite = `${location.origin}${location.pathname}#join=${settings.space}`;
+  const invite = appUrl();
   const draw = () => {
     const cur = S.trips.find((x) => x.id === id) || t, list = cur.memberEmails || [];
     $('#pplList').innerHTML = list.map((e) => `<li><span>${esc(e)}${e === cur.ownerEmail ? ' <small class="badge 확정">주인</small>' : ''}${e === me ? ' <small>(나)</small>' : ''}</span>
@@ -1209,8 +1223,9 @@ function peopleSheet(id) {
   openSheet(`👥 ‘${t.title}’ 함께 보는 사람`, `<p class="hint">여기 있는 Google 계정만 이 여행을 보고 고칠 수 있어요. 다른 여행은 서로 보이지 않아요.</p>
     <ul class="ppl" id="pplList"></ul>
     ${own ? `<div class="row"><input id="pplInp" type="email" inputmode="email" placeholder="친구 Gmail 주소" autocapitalize="off" autocomplete="off"><button type="button" class="btn dark" id="pplAdd">추가</button></div>
-      <p class="hint">추가한 다음 아래 초대 링크를 보내 주세요. 친구는 그 Gmail로 로그인하면 이 여행만 보여요.</p>
-      <div class="row"><input readonly value="${esc(invite)}" id="pplInvite"><button type="button" class="btn" id="pplCopy">복사</button></div>`
+      <p class="hint">추가한 다음 초대 메시지를 보내 주세요. 친구는 그 Gmail로 로그인하면 이 여행만 보여요.</p>
+      <div class="invite-card" id="pplInvite">${esc(inviteText(t))}</div>
+      <div class="invite-acts">${navigator.share ? '<button type="button" class="btn primary" id="pplShare">📤 보내기</button>' : ''}<button type="button" class="btn ${navigator.share ? '' : 'primary'}" id="pplCopy">📋 복사</button></div>`
     : `<p class="hint">사람을 추가하거나 빼는 건 여행 주인(${esc(t.ownerEmail || '')})만 할 수 있어요.</p>`}`, {
     onMount(f) {
       draw();
@@ -1231,8 +1246,12 @@ function peopleSheet(id) {
         await save((cur.memberEmails || []).filter((x) => x !== b.dataset.email));
       };
       $('#pplCopy').onclick = async () => {
-        const msg = `‘${t.title}’ 여행 계획 같이 보자! 이 링크로 들어와서 Google 로그인해 줘 👉 ${invite}`;
-        try { await navigator.clipboard.writeText(msg); toast('초대 메시지를 복사했어요'); } catch { $('#pplInvite').select(); toast('길게 눌러 복사하세요'); }
+        const msg = inviteText(t);
+        try { await navigator.clipboard.writeText(msg); toast('초대 메시지를 복사했어요'); } catch { getSelection().selectAllChildren($('#pplInvite')); toast('길게 눌러 복사하세요'); }
+      };
+      if ($('#pplShare')) $('#pplShare').onclick = () => {
+        const text = inviteText(t).replace('\n' + appUrl(), '');
+        navigator.share({ title: '여행을 떠나요', text, url: appUrl() }).catch(() => {});
       };
     },
   });
@@ -1588,7 +1607,7 @@ const ACT = {
   login: () => login(),
   logout: () => { if (confirm('로그아웃할까요? 이 기기에 저장된 여행 사본도 함께 지워져요.')) logout(); },
   'sync-off'() { LS.set('tp_settings', { ...LS.get('tp_settings', {}), syncOff: true }); location.reload(); },
-  'new-space'() { const f = $('#syncForm'); f.elements.space.value = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10); },
+  'new-space'() { $('#syncForm').elements.space.value = newCode(); },
   async 'copy-invite'() { const v = $('#inviteUrl').value; try { await navigator.clipboard.writeText(v); toast('초대 링크를 복사했어요'); } catch { $('#inviteUrl').select(); toast('길게 눌러 복사하세요'); } },
   async 'upload-local'() {
     const db = LS.get('tp_local_v1', { trips: {}, items: {}, stops: {} });

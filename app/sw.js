@@ -1,7 +1,7 @@
 // 오프라인에서도 앱 화면이 열리도록 앱 파일을 저장해 둡니다.
 // 항상 서버에 최신 버전이 있는지 먼저 확인하고(네트워크 우선), 인터넷이 없을 때만 저장본을 씁니다.
-const C = 'travel-v15';
-const FILES = ['./', 'index.html', 'app.js?v=15', 'sample.js?v=15', 'config.js?v=15', 'style.css?v=15', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'vendor/leaflet.js', 'vendor/leaflet.css'];
+const C = 'travel-v16';
+const FILES = ['./', 'index.html', 'app.js?v=16', 'sample.js?v=16', 'config.js?v=16', 'style.css?v=16', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'vendor/leaflet.js', 'vendor/leaflet.css'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(C).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
