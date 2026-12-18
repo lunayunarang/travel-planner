@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=9';
-const APP_VERSION = '9 (2026-12-18)';
+import { makeSample } from './sample.js?v=10';
+const APP_VERSION = '10 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -528,6 +528,19 @@ function flightLinks() {
   ];
   $('#flightLinks').innerHTML = `<span class="hint">${from} → ${to} · ${d.d1.slice(5).replace('-', '/')}${d.d2 ? ' ~ ' + d.d2.slice(5).replace('-', '/') : ' 편도'} · ${n}명</span>` + links.map(([l, u]) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${l} ↗</a>`).join('');
 }
+// 숙소 이름으로 Booking 객실 화면 열기 (여행 날짜·인원 포함)
+function bookingUrl(name) {
+  const t = trip(), n = t?.people || 2;
+  return `https://www.booking.com/searchresults.ko.html?ss=${encodeURIComponent(name)}&checkin=${t?.startDate || ''}&checkout=${t?.endDate || ''}&group_adults=${n}&no_rooms=1`;
+}
+const sizeNum = (o) => parseFloat(String(o.size || '').replace(',', '.')) || 0;
+function nightPrice(o) {
+  const p = String(o.price || ''); const m = p.match(/1박\s?([\d,]+)/) || p.match(/([\d][\d,]*)/);
+  const v = m ? Number(m[1].replace(/,/g, '')) : 0;
+  if (!m || /1박/.test(p) || !v) return v;
+  const n = Number(p.match(/(\d+)\s?박/)?.[1]) || tripDays(trip()).length - 1 || 1;
+  return Math.round(v / Math.max(n, 1));
+}
 function extLinks() {
   const el = $('#extLinks'); if (!el) return;
   const t = trip(), q = ($('#placeForm [name=q]')?.value || '').trim();
@@ -552,7 +565,8 @@ function renderResults() {
   el.innerHTML = (S.searchMsg ? `<p class="hint">${esc(S.searchMsg)}</p>` : '') + S.results.map((r, i) => {
     const saved = S.items.some((it) => it.cat === S.cat && ((r.placeId && it.placeId === r.placeId) || it.name === r.name));
     return `<div class="res"><div><b>${esc(r.name)}</b><small>${r.rating ? `★ ${r.rating} (${r.reviews ?? 0}) · ` : ''}${r.note ? `<b class="near">${esc(r.note)}</b> · ` : ''}${esc(r.address)}</small></div>
-      <button class="btn sm ${saved ? '' : 'primary'}" data-act="save-result" data-i="${i}" ${saved ? 'disabled' : ''}>${saved ? '저장됨' : '+ 저장'}</button></div>`;
+      <div class="res-acts">${S.cat === 'stay' ? `<a class="btn sm" href="${esc(bookingUrl(r.name.replace(/\s?\(.*\)$/, '')))}" target="_blank" rel="noopener">🛏 객실·크기 ↗</a>` : ''}
+      <button class="btn sm ${saved ? '' : 'primary'}" data-act="save-result" data-i="${i}" ${saved ? 'disabled' : ''}>${saved ? '저장됨' : '+ 저장'}</button></div></div>`;
   }).join('');
 }
 function stayRows(o) {
@@ -576,6 +590,7 @@ function itemCard(o, { compact = false } = {}) {
     <div class="card-top"><div><h4>${c.icon} ${esc(o.name)}</h4>
       <div class="sub">${o.rating ? `★ ${esc(o.rating)}${o.reviews ? ` (${esc(o.reviews)})` : ''} · ` : ''}${esc(o.address || (hasPos(o) ? '' : '위치 미지정'))}</div></div>
       <button class="badge ${esc(o.status)}" data-act="item-status" data-id="${esc(o.id)}" title="눌러서 상태 변경">${esc(o.status || '후보')}</button></div>
+    ${o.cat === 'stay' ? `<div class="size-row">${o.size ? `<span class="size-chip">📐 ${esc(o.size)}</span>${o.beds ? `<span class="hint">${esc(o.beds)}</span>` : ''}` : `<button class="btn sm" data-act="item-edit" data-id="${esc(o.id)}">📐 방 크기 채우기</button><a class="btn sm" href="${esc(bookingUrl(o.name))}" target="_blank" rel="noopener">🛏 객실 보기 ↗</a>`}</div>` : ''}
     ${o.price ? `<div class="price">${esc(o.price)}${o.priceAt ? `<small class="hint"> · ${esc(o.priceAt.slice(5).replace('-', '/'))} 확인</small>` : ''}</div>` : ''}
     ${compact ? '' : `<ul class="facts">${factRows(o)}</ul>${o.memo ? `<div class="memo">${esc(o.memo)}</div>` : ''}`}
     ${inPlan.length ? `<div class="sub" style="margin-top:6px">📅 일정: ${[...new Set(inPlan)].join(', ')}</div>` : ''}
@@ -594,8 +609,12 @@ function renderSaved() {
   const t = trip();
   if (!t) { $('#savedHead').innerHTML = ''; $('#savedList').innerHTML = ''; return; }
   const c = CATS[S.cat];
-  const list = sortItems(S.items.filter((i) => i.cat === S.cat));
-  $('#savedHead').innerHTML = `<h2>저장한 ${c.label} <small>${list.length}곳 · 확정 ${list.filter((i) => i.status === '확정').length}</small></h2>`;
+  let list = sortItems(S.items.filter((i) => i.cat === S.cat));
+  const ss = S.cat === 'stay' ? LS.get('tp_staysort', 'size') : '';
+  if (ss === 'size') list = [...list].sort((a, b) => statusRank(a.status) - statusRank(b.status) || sizeNum(b) - sizeNum(a));
+  if (ss === 'price') list = [...list].sort((a, b) => statusRank(a.status) - statusRank(b.status) || (nightPrice(a) || 1e12) - (nightPrice(b) || 1e12));
+  $('#savedHead').innerHTML = `<h2>저장한 ${c.label} <small>${list.length}곳 · 확정 ${list.filter((i) => i.status === '확정').length}</small></h2>
+    ${S.cat === 'stay' && list.length > 1 ? `<div class="chips sort">${[['size', '📐 넓은 순'], ['price', '💰 1박 싼 순'], ['', '저장 순']].map(([k, l]) => `<button class="chip ${ss === k ? 'on' : ''}" data-act="stay-sort" data-k="${k}">${l}</button>`).join('')}</div>` : ''}`;
   $('#savedList').innerHTML = list.length ? list.map((o) => itemCard(o)).join('') : `<div class="empty">아직 저장한 ${c.label}이(가) 없어요. 위에서 검색해 저장해 보세요.</div>`;
   renderResults();
 }
@@ -1344,6 +1363,7 @@ const ACT = {
   mapcat(d) { S.mapCat = d.cat; renderMapView(); },
   day(d) { S.day = Number(d.day); renderPlan(); },
   'item-new': (d) => itemForm(d.cat),
+  'stay-sort'(d) { LS.set('tp_staysort', d.k); renderSaved(); },
   'item-edit': (d) => itemForm(findItem(d.id).cat, findItem(d.id)),
   'item-del'(d) {
     const o = findItem(d.id); if (!confirm(`‘${o.name}’을(를) 삭제할까요?`)) return;
@@ -1371,7 +1391,7 @@ const ACT = {
     const r = S.results[Number(d.i)]; if (!r) return;
     const { dist, note, ...keep } = r;
     put('items', { ...keep, cat: S.cat, status: '후보', id: uid(), createdAt: Date.now() });
-    toast(`‘${r.name}’ 저장했어요`);
+    toast(S.cat === 'stay' ? `‘${r.name}’ 저장했어요 · 방 크기는 ‘📐 방 크기 채우기’로 넣어요` : `‘${r.name}’ 저장했어요`);
   },
   'stop-new': () => stopForm(),
   'stop-edit': (d) => stopForm(findStop(d.id)),
