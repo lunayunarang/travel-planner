@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=17';
-const APP_VERSION = '17 (2026-12-18)';
+import { makeSample } from './sample.js?v=18';
+const APP_VERSION = '18 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -633,6 +633,11 @@ function factRows(o) {
   if (o.cat === 'stay') return stayRows(o);
   return ['route', 'outbound', 'inbound', 'checkin', 'hours', 'detail'].filter((k) => o[k]).map((k) => `<li><span>${FACT_LABEL[k]}</span>${esc(o[k])}</li>`).join('');
 }
+// ⋯ 메뉴: 자주 안 쓰는 버튼을 접어 둬요
+const more = (items) => { const h = items.filter(Boolean).join(''); return h ? `<details class="more"><summary class="btn sm" aria-label="더 보기">⋯</summary><div class="menu">${h}</div></details>` : ''; };
+const mBtn = (act, id, label, extra = '') => `<button class="mi ${act.endsWith('-del') ? 'danger' : ''}" data-act="${act}" data-id="${esc(id)}" ${extra}>${label}</button>`;
+const mLink = (href, label) => href ? `<a class="mi" href="${esc(href)}" target="_blank" rel="noopener">${label}</a>` : '';
+
 function itemCard(o, { compact = false } = {}) {
   const c = CATS[o.cat] || CATS.activity;
   const mapU = itemMapUrl(o), url = safeUrl(o.url);
@@ -648,10 +653,8 @@ function itemCard(o, { compact = false } = {}) {
     <div class="acts">
       ${hasPos(o) ? `<button class="btn sm" data-act="item-map" data-id="${esc(o.id)}">📍 지도</button>` : ''}
       <button class="btn sm" data-act="item-plan" data-id="${esc(o.id)}">📅 일정에 추가</button>
-      ${mapU ? `<a class="btn sm" href="${esc(mapU)}" target="_blank" rel="noopener">구글맵 ↗</a>` : ''}
-      ${url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener">링크 ↗</a>` : ''}
-      ${compact ? '' : `<button class="btn sm" data-act="item-edit" data-id="${esc(o.id)}">수정</button>
-      <button class="btn sm danger" data-act="item-del" data-id="${esc(o.id)}">삭제</button>`}
+      ${more([mLink(mapU, '🗺️ 구글맵에서 열기'), mLink(url, '🔗 링크 열기'),
+        compact ? '' : mBtn('item-edit', o.id, '✏️ 수정'), compact ? '' : mBtn('item-del', o.id, '🗑️ 삭제')])}
     </div></article>`;
 }
 const statusRank = (s) => ({ 확정: 0, 후보: 1, 제외: 2 }[s] ?? 1);
@@ -723,12 +726,12 @@ async function renderPlan() {
     const mapU = itemMapUrl(s);
     return `<li class="stop" style="--c:${c.color}"><span class="num">${hasPos(s) ? pts.indexOf(s) + 1 : '·'}</span>
       <article class="card" style="--c:${c.color}"><div class="card-top"><div>${s.time ? `<div class="time">${esc(s.time)}</div>` : ''}<h4>${c.icon} ${esc(s.title)}</h4>
-        ${s.address ? `<div class="sub">📍 ${esc(s.address)}</div>` : ''}</div>
-        <div class="row" style="flex-wrap:nowrap"><button class="icon-btn" data-act="stop-move" data-id="${esc(s.id)}" data-dir="-1" aria-label="위로" ${i ? '' : 'disabled'}>▲</button><button class="icon-btn" data-act="stop-move" data-id="${esc(s.id)}" data-dir="1" aria-label="아래로" ${next ? '' : 'disabled'}>▼</button></div></div>
+        ${s.address ? `<div class="sub">📍 ${esc(s.address)}</div>` : ''}</div></div>
         ${s.memo ? `<div class="memo">${esc(s.memo)}</div>` : ''}
         <div class="acts">${hasPos(s) ? `<button class="btn sm" data-act="stop-focus" data-id="${esc(s.id)}">📍 지도</button>` : ''}
-          ${mapU ? `<a class="btn sm" href="${esc(mapU)}" target="_blank" rel="noopener">구글맵 ↗</a>` : ''}
-          <button class="btn sm" data-act="stop-edit" data-id="${esc(s.id)}">수정</button><button class="btn sm danger" data-act="stop-del" data-id="${esc(s.id)}">삭제</button></div>
+          <button class="btn sm" data-act="stop-edit" data-id="${esc(s.id)}">✏️ 수정</button>
+          ${more([i ? mBtn('stop-move', s.id, '⬆️ 위로 올리기', 'data-dir="-1"') : '', next ? mBtn('stop-move', s.id, '⬇️ 아래로 내리기', 'data-dir="1"') : '',
+            mLink(mapU, '🗺️ 구글맵에서 열기'), mBtn('stop-del', s.id, '🗑️ 삭제')])}</div>
       </article>${leg}</li>`;
   }).join('') : `<div class="empty">${S.day ? `${S.day}일차` : '일차 밖'} 일정이 비어 있어요.<br>‘+ 일정 추가’ 또는 ‘저장한 장소에서’를 눌러 채워 보세요.</div>`;
   if (S.tab !== 'plan') return;
@@ -749,10 +752,8 @@ function renderTrips() {
       <h4>${esc(t.title)}</h4><div class="sub">${esc(t.subtitle || '')}${t.destination ? ` · ${esc(t.destination)}` : ''}</div>
       <div class="sub">📅 ${rangeText(t)}${counts ? ` · ${counts}` : ''}</div>${bar}
       <div class="acts">${t.id === S.tripId ? '<span class="badge 확정">보는 중</span>' : `<button class="btn sm dark" data-act="trip-pick" data-id="${esc(t.id)}">이 여행 보기</button>`}
-        <button class="btn sm" data-act="trip-edit" data-id="${esc(t.id)}">수정</button>
-        <button class="btn sm" data-act="trip-export" data-id="${esc(t.id)}">백업</button>
-        ${isCloud() ? `<button class="btn sm" data-act="trip-people" data-id="${esc(t.id)}">👥 ${(t.memberEmails || []).length || ''}</button>` : ''}
-        ${isOwner(t) ? `<button class="btn sm danger" data-act="trip-del" data-id="${esc(t.id)}">삭제</button>` : ''}</div></article>`;
+        ${isCloud() ? `<button class="btn sm" data-act="trip-people" data-id="${esc(t.id)}">👥 함께 ${(t.memberEmails || []).length || ''}</button>` : ''}
+        ${more([mBtn('trip-edit', t.id, '✏️ 여행 수정'), mBtn('trip-export', t.id, '💾 백업'), isOwner(t) ? mBtn('trip-del', t.id, '🗑️ 삭제') : ''])}</div></article>`;
   }).join('') : noTrip();
 }
 function renderSettings() {
@@ -1628,6 +1629,7 @@ function parseLooseObject(s) {
 }
 
 document.addEventListener('click', (e) => {
+  document.querySelectorAll('details.more[open]').forEach((d) => { if (!d.contains(e.target) || e.target.closest('.mi')) d.open = false; });
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   const fn = ACT[b.dataset.act]; if (!fn) return;
   e.preventDefault(); fn(b.dataset, b, e);

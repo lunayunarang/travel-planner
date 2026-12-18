@@ -309,3 +309,15 @@ details.panel summary{font-size:16px}
 #errbar{bottom:calc(var(--bot) + 10px)}
 .size-chip{background:light-dark(#e7f4fa,#1d3340);color:light-dark(#1e5f80,#9fd3ea)}
 #savedHead{flex-wrap:wrap}#savedHead .chips.sort{width:100%;flex-wrap:nowrap;padding-top:2px}
+/* ⋯ 메뉴 */
+.acts{align-items:center}
+details.more{position:relative;margin-left:auto}
+details.more>summary{list-style:none;min-width:40px;font-size:18px;letter-spacing:1px;padding:0 12px}
+details.more>summary::-webkit-details-marker{display:none}
+details.more[open]>summary{background:var(--soft)}
+details.more .menu{position:absolute;right:0;top:calc(100% + 6px);z-index:15;min-width:190px;background:var(--card);border-radius:16px;padding:6px;box-shadow:0 10px 30px rgba(40,30,10,.18),0 0 0 1px var(--line);display:flex;flex-direction:column}
+.mi{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 12px;border:0;background:none;border-radius:10px;font-size:15px;font-weight:600;text-align:left;text-decoration:none;color:var(--ink);cursor:pointer;width:100%}
+.mi:hover,.mi:active{background:var(--soft)}
+.mi.danger{color:#e0533a}
+.trip-card{overflow:visible}
+.trip-card::after{right:14px}
