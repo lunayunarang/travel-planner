@@ -200,3 +200,5 @@ body.gated .tabbar{display:none}
 .size-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
 .size-chip{background:#ede9fe;color:#5b21b6;font-weight:700;border-radius:999px;padding:4px 10px;font-size:14px}
 .chips.sort{flex-wrap:wrap;padding:6px 0 0}
+details.sub{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+details.sub summary{font-size:13px;color:var(--mute);cursor:pointer}

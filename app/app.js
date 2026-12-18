@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=10';
-const APP_VERSION = '10 (2026-12-18)';
+import { makeSample } from './sample.js?v=11';
+const APP_VERSION = '11 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -707,21 +707,24 @@ function renderSettings() {
   const cloud = store?.mode === 'cloud';
   const invite = settings.space ? `${location.origin}${location.pathname}#join=${settings.space}` : '';
   const localHas = Object.keys(LS.get('tp_local_v1', { trips: {} }).trips || {}).length;
-  el.innerHTML = `<details class="panel" style="margin-top:18px" ${settings.firebase ? '' : 'open'}><summary>🔗 친구와 함께 쓰기 (실시간 동기화)</summary>
-    <div class="status-line">${esc(syncMsg || '…')}</div>
-    ${cloud ? `<div class="row" style="margin-bottom:8px"><span class="hint" style="flex:1;margin:0">로그인: <b>${esc(FB?.auth.currentUser?.email || '')}</b></span><button class="btn sm" data-act="logout">로그아웃</button></div>
-      <p class="hint">친구에게 아래 초대 링크를 보내세요. 링크가 다른 사람에게 퍼져도, 보안 규칙에 등록한 Google 계정만 열 수 있어요.</p>
-      <div class="row"><input readonly value="${esc(invite)}" id="inviteUrl"><button class="btn dark" data-act="copy-invite">복사</button></div>
-      ${localHas ? '<div class="links"><button class="btn" data-act="upload-local">이 기기에만 있던 여행을 공유 공간으로 올리기</button></div>' : ''}` : ''}
-    <form id="syncForm" class="grid" style="margin-top:10px">
-      <label class="fld full"><span>공유 코드 (친구와 같은 코드를 쓰면 같은 데이터를 봐요)</span>
+  const builtIn = !!CFG.firebase; // 앱에 Firebase 설정이 들어 있으면 입력 칸을 숨김
+  const form = `<form id="syncForm" class="grid" style="margin-top:10px">
+      <label class="fld full"><span>공유 코드 ${cloud ? '(바꾸면 다른 공유 공간으로 연결돼요)' : '(친구와 같은 코드를 쓰면 같은 여행을 봐요)'}</span>
         <div class="row"><input name="space" value="${esc(settings.space)}" placeholder="영문·숫자 4자 이상" autocapitalize="off" autocomplete="off"><button type="button" class="btn" data-act="new-space">새 코드</button></div></label>
-      <label class="fld full"><span>Firebase 설정 (firebaseConfig를 그대로 붙여넣기)</span>
-        <textarea name="firebase" rows="4" placeholder='{ apiKey: "...", authDomain: "...", projectId: "...", appId: "..." }'>${settings.firebase ? esc(JSON.stringify(settings.firebase, null, 1)) : ''}</textarea></label>
-      <label class="fld full"><span>Google Maps API 키 (선택 · 구글 지도/장소검색)</span><input name="mapsKey" value="${esc(settings.mapsKey)}" placeholder="AIza..." autocomplete="off"></label>
-      <div class="fld full"><button class="btn primary">저장하고 연결</button></div>
-    </form>
-    <p class="hint">설정 방법은 함께 드린 <b>설정가이드.md</b>에 있어요. Firebase 없이도 이 기기에서는 모두 동작해요.</p>${settings.syncOff ? '<p class="hint">⚠️ 동기화를 꺼 둔 상태예요. 저장하고 연결을 누르면 다시 켜져요.</p>' : ''}</details>
+      ${builtIn ? '' : `<label class="fld full"><span>Firebase 설정 (firebaseConfig를 그대로 붙여넣기)</span>
+        <textarea name="firebase" rows="4" placeholder='{ apiKey: "...", authDomain: "...", projectId: "...", appId: "..." }'>${settings.firebase ? esc(JSON.stringify(settings.firebase, null, 1)) : ''}</textarea></label>`}
+      ${CFG.googleMapsApiKey ? '' : `<label class="fld full"><span>Google Maps API 키 (선택 · 구글 지도/장소검색)</span><input name="mapsKey" value="${esc(settings.mapsKey)}" placeholder="AIza..." autocomplete="off"></label>`}
+      <div class="fld full"><button class="btn primary">${cloud ? '저장' : '연결하기'}</button></div>
+    </form>`;
+  el.innerHTML = `<details class="panel" style="margin-top:18px" ${cloud ? '' : 'open'}><summary>🔗 친구와 함께 쓰기</summary>
+    <div class="status-line">${esc(syncMsg || '…')}</div>
+    ${cloud ? `<p class="hint">아래 초대 링크를 친구에게 보내세요. 링크가 퍼져도 허용한 Google 계정만 열 수 있어요.</p>
+      <div class="row"><input readonly value="${esc(invite)}" id="inviteUrl"><button class="btn dark" data-act="copy-invite">복사</button></div>
+      ${localHas ? '<div class="links"><button class="btn" data-act="upload-local">이 기기에만 있던 여행을 공유 공간으로 올리기</button></div>' : ''}
+      <div class="links" style="margin-top:12px"><button class="btn sm" data-act="logout">로그아웃</button></div>
+      <details class="sub"><summary>공유 코드 바꾸기</summary>${form}</details>`
+    : `<p class="hint">${builtIn ? '‘새 코드’를 눌러 공유 공간을 만들고 연결하세요. 친구는 초대 링크로 들어오면 돼요.' : '설정 방법은 설정가이드.md에 있어요.'} 연결하지 않아도 이 기기에서는 모두 동작해요.</p>${form}`}
+    ${settings.syncOff ? '<p class="hint">⚠️ 동기화를 꺼 둔 상태예요. 연결하기를 누르면 다시 켜져요.</p>' : ''}</details>
     <details class="panel"><summary>📦 데이터 가져오기</summary>
       <p class="hint">‘백업’으로 저장해 둔 여행을 붙여넣어 복원하거나, 사용법을 익힐 수 있는 예시 여행(개인정보 없음)을 불러올 수 있어요.</p>
       <div class="links"><button class="btn" data-act="sample">예시 여행 불러오기</button><button class="btn" data-act="trip-import">백업 붙여넣기</button></div></details>
@@ -1514,14 +1517,16 @@ document.addEventListener('submit', async (e) => {
   if (f.id === 'syncForm') {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(f));
-    let fb = null;
-    try { fb = parseLooseObject(d.firebase); } catch (err) { toast('Firebase 설정 형식 오류: ' + err.message); return; }
+    let fb = LS.get('tp_settings', {}).firebase || null;
+    if (d.firebase !== undefined) { try { fb = parseLooseObject(d.firebase); } catch (err) { toast('Firebase 설정 형식 오류: ' + err.message); return; } }
     if (fb && !fb.projectId) { toast('Firebase 설정에 projectId가 없어요'); return; }
     const space = d.space.trim();
-    if (fb && !/^[A-Za-z0-9_-]{4,}$/.test(space)) { toast('공유 코드는 영문·숫자 4자 이상으로 해 주세요'); return; }
-    const keyChanged = d.mapsKey.trim() !== settings.mapsKey;
-    const fbChanged = JSON.stringify(fb) !== JSON.stringify(settings.firebase) || (FB && space !== settings.space);
-    LS.set('tp_settings', { space, firebase: fb, mapsKey: d.mapsKey.trim(), syncOff: false });
+    if ((fb || CFG.firebase) && !/^[A-Za-z0-9_-]{4,}$/.test(space)) { toast('공유 코드는 영문·숫자 4자 이상으로 해 주세요'); return; }
+    if (FB && space !== settings.space && !confirm('공유 코드를 바꾸면 지금 여행 대신 그 코드의 공유 공간이 열려요. 바꿀까요?')) return;
+    const mapsKey = d.mapsKey === undefined ? (LS.get('tp_settings', {}).mapsKey || '') : d.mapsKey.trim();
+    const keyChanged = mapsKey !== (LS.get('tp_settings', {}).mapsKey || '');
+    const fbChanged = JSON.stringify(fb || CFG.firebase || null) !== JSON.stringify(settings.firebase) || (FB && space !== settings.space);
+    LS.set('tp_settings', { space, firebase: fb, mapsKey, syncOff: false });
     settings = loadSettings();
     if (keyChanged || fbChanged) { toast('설정이 바뀌어 새로고침해요'); setTimeout(() => location.reload(), 800); return; }
     $('#sync').className = 'sync';
