@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=13';
-const APP_VERSION = '13 (2026-12-18)';
+import { makeSample } from './sample.js?v=14';
+const APP_VERSION = '14 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -144,19 +144,49 @@ function cloudStore({ F, fs }, space) {
   const clean = (o) => JSON.parse(JSON.stringify(o));
   const onErr = (e) => {
     console.error(e);
-    if (e.code === 'permission-denied') { setSync('err', '접근 권한 없음'); showGate('denied'); }
+    if (e.code === 'permission-denied') toast('이 여행을 볼 권한이 없어요 (함께 보는 사람에서 빠졌을 수 있어요)');
     else setSync('err', '동기화 오류: ' + (e.code || e.message));
   };
   return {
     mode: 'cloud',
-    watchTrips: (cb) => F.onSnapshot(col('trips'), (s) => cb(s.docs.map((d) => d.data())), onErr),
+    // 내가 ‘함께 보는 사람’에 들어 있는 여행만 받아요. 예전 방식(목록 없는) 여행은 보이는 경우에만 함께 보여줘요.
+    watchTrips(cb) {
+      const me = myEmail();
+      let mine = [], legacy = [];
+      const emit = () => { const m = new Map(); [...legacy, ...mine].forEach((t) => m.set(t.id, t)); cb([...m.values()]); };
+      const a = F.onSnapshot(F.query(col('trips'), F.where('memberEmails', 'array-contains', me)), (s) => { mine = s.docs.map((d) => d.data()); emit(); }, onErr);
+      const b = F.onSnapshot(col('trips'), (s) => { legacy = s.docs.map((d) => d.data()).filter((t) => !t.memberEmails?.length); emit(); }, () => { legacy = []; });
+      return () => { a(); b(); };
+    },
+    async loadAccess() {
+      const me = myEmail(), ref = F.doc(fs, 'config', 'access');
+      try {
+        let snap = await F.getDoc(ref);
+        if (!snap.exists()) { await F.setDoc(ref, { admins: [me], creators: [] }); snap = await F.getDoc(ref); }
+        const d = snap.data() || {};
+        return { known: true, admin: (d.admins || []).includes(me), creators: d.creators || [] };
+      } catch { return { known: false, admin: false, creators: [] }; }
+    },
+    saveAccess: (creators) => F.setDoc(F.doc(fs, 'config', 'access'), { creators }, { merge: true }),
+    async claimLegacy() { // 관리자만: 목록 없는 예전 여행을 내 여행으로 표시
+      const me = myEmail(); let n = 0;
+      for (const d of (await F.getDocs(col('trips'))).docs) {
+        if (d.data().memberEmails?.length) continue;
+        await F.setDoc(d.ref, { ownerEmail: me, memberEmails: [me] }, { merge: true }); n++;
+      }
+      return n;
+    },
     watchTrip(id, cbI, cbS, cbE) {
       const a = F.onSnapshot(col('trips', id, 'items'), (s) => cbI(s.docs.map((d) => d.data())), onErr);
       const b = F.onSnapshot(col('trips', id, 'stops'), (s) => cbS(s.docs.map((d) => d.data())), onErr);
       const c = cbE ? F.onSnapshot(col('trips', id, 'expenses'), (s) => cbE(s.docs.map((d) => d.data())), onErr) : () => {};
       return () => { a(); b(); c(); };
     },
-    saveTrip: (t) => F.setDoc(F.doc(col('trips'), t.id), clean(t)),
+    saveTrip(t) {
+      const me = myEmail();
+      if (!t.ownerEmail) t = { ...t, ownerEmail: me, memberEmails: [...new Set([me, ...(t.memberEmails || [])])] };
+      return F.setDoc(F.doc(col('trips'), t.id), clean(t));
+    },
     async deleteTrip(id) {
       const b = F.writeBatch(fs);
       for (const k of ['items', 'stops', 'expenses']) (await F.getDocs(col('trips', id, k))).forEach((d) => b.delete(d.ref));
@@ -169,6 +199,11 @@ function cloudStore({ F, fs }, space) {
 }
 
 let store, unsubTrips, unsubTrip, watchingId = null, syncMsg = '';
+let ACCESS = { known: false, admin: false, creators: [] };
+const myEmail = () => (FB?.auth.currentUser?.email || '').toLowerCase();
+const isCloud = () => store?.mode === 'cloud';
+const canCreate = () => !isCloud() || !ACCESS.known || ACCESS.admin || ACCESS.creators.includes(myEmail());
+const isOwner = (t) => !isCloud() || !t?.ownerEmail || t.ownerEmail === myEmail() || ACCESS.admin;
 function setSync(cls, msg) { const el = $('#sync'); el.className = 'sync ' + cls; el.title = msg; syncMsg = msg; renderSettings(); }
 
 async function connect() {
@@ -181,6 +216,8 @@ async function connect() {
       if (!user) { setSync('err', '로그인 필요'); showGate('login'); return; }
       hideGate();
       store = cloudStore(fb, settings.space);
+      ACCESS = await store.loadAccess();
+      if (ACCESS.admin) store.claimLegacy().then((n) => n && toast(`예전 여행 ${n}개를 내 여행으로 표시했어요`)).catch(console.warn);
       setSync('cloud', `실시간 동기화 중 · ${user.email} · 공유 코드 ${settings.space}`);
     } catch (e) {
       console.error(e);
@@ -448,7 +485,7 @@ function renderHeader() {
     dd.hidden = false;
   } else dd.hidden = true;
 }
-const noTrip = (where) => `<div class="empty">${S.ready ? '아직 여행이 없어요.' : '불러오는 중…'}<br>${S.ready ? `<button class="btn primary" data-act="trip-new">+ 새 여행 만들기</button> <button class="btn" data-act="sample">예시 여행 둘러보기</button>` : ''}</div>`;
+const noTrip = (where) => `<div class="empty">${S.ready ? (isCloud() ? `아직 볼 수 있는 여행이 없어요.<br><small>친구 여행에 들어가려면, 여행 주인에게 <b>${esc(myEmail())}</b>을(를) ‘👥 함께 보는 사람’에 추가해 달라고 하세요.</small>` : '아직 여행이 없어요.') : '불러오는 중…'}<br>${S.ready && canCreate() ? `<button class="btn primary" data-act="trip-new">+ 새 여행 만들기</button> <button class="btn" data-act="sample">예시 여행 둘러보기</button>` : ''}</div>`;
 
 /* 검색·저장 탭 */
 function renderCatChips() {
@@ -688,6 +725,7 @@ async function renderPlan() {
 /* 여행 탭 */
 function renderTrips() {
   const box = $('#tripList');
+  const nb = document.querySelector('.list-head [data-act=trip-new]'); if (nb) nb.hidden = !canCreate();
   if (!S.ready) { box.innerHTML = '<div class="empty">불러오는 중…</div>'; return; }
   box.innerHTML = S.trips.length ? S.trips.map((t) => {
     const days = tripDays(t);
@@ -699,7 +737,8 @@ function renderTrips() {
       <div class="acts">${t.id === S.tripId ? '<span class="badge 확정">보는 중</span>' : `<button class="btn sm dark" data-act="trip-pick" data-id="${esc(t.id)}">이 여행 보기</button>`}
         <button class="btn sm" data-act="trip-edit" data-id="${esc(t.id)}">수정</button>
         <button class="btn sm" data-act="trip-export" data-id="${esc(t.id)}">백업</button>
-        <button class="btn sm danger" data-act="trip-del" data-id="${esc(t.id)}">삭제</button></div></article>`;
+        ${isCloud() ? `<button class="btn sm" data-act="trip-people" data-id="${esc(t.id)}">👥 ${(t.memberEmails || []).length || ''}</button>` : ''}
+        ${isOwner(t) ? `<button class="btn sm danger" data-act="trip-del" data-id="${esc(t.id)}">삭제</button>` : ''}</div></article>`;
   }).join('') : noTrip();
 }
 function renderSettings() {
@@ -718,9 +757,14 @@ function renderSettings() {
     </form>`;
   el.innerHTML = `<details class="panel" style="margin-top:18px" ${cloud ? '' : 'open'}><summary>🔗 친구와 함께 쓰기</summary>
     <div class="status-line">${esc(syncMsg || '…')}</div>
-    ${cloud ? `<p class="hint">아래 초대 링크를 친구에게 보내세요. 링크가 퍼져도 허용한 Google 계정만 열 수 있어요.</p>
+    ${cloud ? `<p class="hint">아래 초대 링크를 친구에게 보내세요. 링크가 퍼져도 각 여행의 ‘함께 보는 사람’에 있는 Google 계정만 그 여행을 볼 수 있어요.</p>
       <div class="row"><input readonly value="${esc(invite)}" id="inviteUrl"><button class="btn dark" data-act="copy-invite">복사</button></div>
       ${localHas ? '<div class="links"><button class="btn" data-act="upload-local">이 기기에만 있던 여행을 공유 공간으로 올리기</button></div>' : ''}
+      <p class="hint">👥 친구 추가·빼기는 여행 탭의 각 여행 카드에 있는 <b>👥</b> 버튼에서 해요. 여행마다 따로 정할 수 있어요.</p>
+      ${ACCESS.admin ? `<details class="sub"><summary>👑 새 여행을 만들 수 있는 사람 (관리자)</summary>
+        <p class="hint">나는 항상 만들 수 있어요. 친구도 자기 여행을 만들게 하려면 여기에 추가하세요. 친구 여행은 친구가 추가한 사람끼리만 봐요.</p>
+        <ul class="ppl">${ACCESS.creators.map((e) => `<li><span>${esc(e)}</span><button class="icon-btn" data-act="creator-del" data-email="${esc(e)}" aria-label="빼기">✕</button></li>`).join('') || '<li class="hint">아직 없어요</li>'}</ul>
+        <div class="row"><input id="creatorInp" type="email" placeholder="친구 Gmail 주소" autocapitalize="off"><button class="btn dark" data-act="creator-add">추가</button></div></details>` : ''}
       <div class="links" style="margin-top:12px"><button class="btn sm" data-act="logout">로그아웃</button></div>
       <details class="sub"><summary>공유 코드 바꾸기</summary>${form}</details>`
     : `<p class="hint">${builtIn ? '‘새 코드’를 눌러 공유 공간을 만들고 연결하세요. 친구는 초대 링크로 들어오면 돼요.' : '설정 방법은 설정가이드.md에 있어요.'} 연결하지 않아도 이 기기에서는 모두 동작해요.</p>${form}`}
@@ -1135,8 +1179,57 @@ function tripForm(t = {}) {
       if (!list.length) list.push('나');
       const o = { ...t, ...d, members: list, people: list.length, title: d.title.trim(), id: t.id || uid(), createdAt: t.createdAt || Date.now(), updatedAt: Date.now() };
       if (t.id === S.tripId) renameMembers(members(t), list);
-      await store.saveTrip(o).catch((e) => toast('저장 실패: ' + e.message));
+      await store.saveTrip(o).catch((e) => toast(e.code === 'permission-denied' && !t.id ? '새 여행은 관리자가 허용한 사람만 만들 수 있어요' : '저장 실패: ' + e.message));
       if (!t.id) { selectTrip(o.id); go('plan'); toast(`${tripDays(o).length}일 일정이 만들어졌어요`); } else toast('수정했어요');
+    },
+  });
+}
+
+/* ───────── 함께 보는 사람 ───────── */
+const normEmail = (v) => { const e = String(v || '').trim().toLowerCase(); return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : ''; };
+function peopleSheet(id) {
+  const t = S.trips.find((x) => x.id === id); if (!t) return;
+  const own = isOwner(t), me = myEmail();
+  const emails = t.memberEmails || [];
+  const invite = `${location.origin}${location.pathname}#join=${settings.space}`;
+  const draw = () => {
+    const cur = S.trips.find((x) => x.id === id) || t, list = cur.memberEmails || [];
+    $('#pplList').innerHTML = list.map((e) => `<li><span>${esc(e)}${e === cur.ownerEmail ? ' <small class="badge 확정">주인</small>' : ''}${e === me ? ' <small>(나)</small>' : ''}</span>
+      ${own && e !== cur.ownerEmail ? `<button type="button" class="icon-btn ppl-del" data-email="${esc(e)}" aria-label="빼기">✕</button>` : ''}</li>`).join('') || '<li class="hint">아직 아무도 없어요</li>';
+  };
+  const save = async (list) => {
+    const cur = S.trips.find((x) => x.id === id) || t;
+    try { await store.saveTrip({ ...cur, memberEmails: list, updatedAt: Date.now() }); Object.assign(cur, { memberEmails: list }); draw(); return true; }
+    catch (e) { toast('저장 실패: ' + (e.code === 'permission-denied' ? '여행 주인만 바꿀 수 있어요' : e.code || e.message)); return false; }
+  };
+  openSheet(`👥 ‘${t.title}’ 함께 보는 사람`, `<p class="hint">여기 있는 Google 계정만 이 여행을 보고 고칠 수 있어요. 다른 여행은 서로 보이지 않아요.</p>
+    <ul class="ppl" id="pplList"></ul>
+    ${own ? `<div class="row"><input id="pplInp" type="email" inputmode="email" placeholder="친구 Gmail 주소" autocapitalize="off" autocomplete="off"><button type="button" class="btn dark" id="pplAdd">추가</button></div>
+      <p class="hint">추가한 다음 아래 초대 링크를 보내 주세요. 친구는 그 Gmail로 로그인하면 이 여행만 보여요.</p>
+      <div class="row"><input readonly value="${esc(invite)}" id="pplInvite"><button type="button" class="btn" id="pplCopy">복사</button></div>`
+    : `<p class="hint">사람을 추가하거나 빼는 건 여행 주인(${esc(t.ownerEmail || '')})만 할 수 있어요.</p>`}`, {
+    onMount(f) {
+      draw();
+      if (!own) return;
+      const add = async () => {
+        const e = normEmail($('#pplInp').value);
+        if (!e) return toast('이메일 형식을 확인해 주세요');
+        const cur = S.trips.find((x) => x.id === id) || t;
+        if ((cur.memberEmails || []).includes(e)) return toast('이미 있어요');
+        if (await save([...(cur.memberEmails || []), e])) { $('#pplInp').value = ''; toast(`${e} 추가했어요`); }
+      };
+      $('#pplAdd').onclick = add;
+      $('#pplInp').onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } };
+      $('#pplList').onclick = async (ev) => {
+        const b = ev.target.closest('.ppl-del'); if (!b) return;
+        if (!confirm(`${b.dataset.email} 을(를) 빼면 이 여행이 더 이상 안 보여요. 뺄까요?`)) return;
+        const cur = S.trips.find((x) => x.id === id) || t;
+        await save((cur.memberEmails || []).filter((x) => x !== b.dataset.email));
+      };
+      $('#pplCopy').onclick = async () => {
+        const msg = `‘${t.title}’ 여행 계획 같이 보자! 이 링크로 들어와서 Google 로그인해 줘 👉 ${invite}`;
+        try { await navigator.clipboard.writeText(msg); toast('초대 메시지를 복사했어요'); } catch { $('#pplInvite').select(); toast('길게 눌러 복사하세요'); }
+      };
     },
   });
 }
@@ -1144,7 +1237,8 @@ function tripForm(t = {}) {
 /* ───────── 가져오기/백업 ───────── */
 async function importTrip(data, { titleSuffix = '' } = {}) {
   const tid = uid();
-  const t = { ...data.trip, id: tid, title: (data.trip.title || '가져온 여행') + titleSuffix, createdAt: Date.now() };
+  const { ownerEmail, memberEmails, ...base } = data.trip;
+  const t = { ...base, id: tid, title: (data.trip.title || '가져온 여행') + titleSuffix, createdAt: Date.now() };
   await store.saveTrip(t);
   const idMap = {};
   for (const it of data.items || []) {
@@ -1456,6 +1550,17 @@ const ACT = {
   },
   'trip-new': () => tripForm(),
   'trip-edit': (d) => tripForm(S.trips.find((t) => t.id === d.id)),
+  'trip-people': (d) => peopleSheet(d.id),
+  async 'creator-add'() {
+    const inp = $('#creatorInp'), e = normEmail(inp.value);
+    if (!e) return toast('이메일 형식을 확인해 주세요');
+    const list = [...new Set([...ACCESS.creators, e])];
+    try { await store.saveAccess(list); ACCESS.creators = list; renderSettings(); toast('추가했어요'); } catch (er) { toast('저장 실패: ' + (er.code || er.message)); }
+  },
+  async 'creator-del'(d) {
+    const list = ACCESS.creators.filter((x) => x !== d.email);
+    try { await store.saveAccess(list); ACCESS.creators = list; renderSettings(); } catch (er) { toast('저장 실패: ' + (er.code || er.message)); }
+  },
   'trip-pick'(d) { selectTrip(d.id); go('plan'); },
   async 'trip-del'(d) {
     const t = S.trips.find((x) => x.id === d.id);

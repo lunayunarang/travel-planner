@@ -203,3 +203,6 @@ body.gated .tabbar{display:none}
 details.sub{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
 details.sub summary{font-size:13px;color:var(--mute);cursor:pointer}
 .chip.warn:not(.on){border-color:#f59e0b;color:#b45309;background:#fffbeb}
+.ppl{list-style:none;margin:8px 0 10px;padding:0;display:flex;flex-direction:column;gap:6px}
+.ppl li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+.ppl li.hint{border:0;padding:0}
