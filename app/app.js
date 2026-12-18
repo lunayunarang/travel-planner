@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=7';
-const APP_VERSION = '7 (2026-12-18)';
+import { makeSample } from './sample.js?v=8';
+const APP_VERSION = '8 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -351,7 +351,9 @@ async function tripCenter() {
 // 검색 탭: 고른 종류(숙소·식당·액티비티·카페)만 보여줌
 async function searchCategory(q, cat) {
   const cs = CAT_SEARCH[cat];
-  if ((await mapLib()) === 'google') return googleSearch(q, cat);
+  if ((await mapLib()) === 'google') {
+    try { return await googleSearch(q, cat); } catch (e) { console.warn(e); toast('구글 장소검색이 안 돼서 무료 검색으로 찾아요'); }
+  }
   const cuisine = cat === 'food' ? CUISINE.find(([rx]) => rx.test(q)) : null;
   let rest = q.replace(cs.words, ' ');
   if (cuisine) rest = rest.replace(cuisine[0], ' ');
@@ -407,7 +409,9 @@ async function googleSearch(q, cat) {
 }
 // 위치 칸: 종류 상관없이 장소 하나 찾기
 async function searchPlaces(q) {
-  if ((await mapLib()) === 'google') return googleSearch(q);
+  if ((await mapLib()) === 'google') {
+    try { return await googleSearch(q); } catch (e) { console.warn(e); toast('구글 장소검색이 안 돼서 무료 검색으로 찾아요'); }
+  }
   const c = await tripCenter().catch(() => null);
   const rs = await nomi({ q, limit: 10, viewbox: c ? boxAround(c, 60) : undefined });
   return rs.map((x) => osmToResult(x, c));
