@@ -1,5 +1,5 @@
-import { makeSample } from './sample.js?v=12';
-const APP_VERSION = '12 (2026-12-18)';
+import { makeSample } from './sample.js?v=13';
+const APP_VERSION = '13 (2026-12-18)';
 
 /* ───────── 기본 유틸 ───────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -976,7 +976,7 @@ async function readImage(file, onProg) {
 }
 function captureBox(kind) {
   return `<div class="fld full capture"><span>${kind === 'expense' ? '영수증·결제 화면에서 금액 읽기' : '검색한 화면에서 가격·이름 가져오기'}</span>
-    <div class="row"><label class="btn dark">📸 스크린샷 읽기<input type="file" accept="image/*" class="cap-file" multiple hidden></label>
+    <div class="row"><label class="btn dark cap-shot">📸 스크린샷 읽기<input type="file" accept="image/*" class="cap-file" multiple hidden></label>
       <button type="button" class="btn cap-paste">📋 복사한 글·링크 붙여넣기</button></div>
     <textarea class="cap-text" rows="3" hidden placeholder="예약 사이트에서 복사한 글이나 링크를 여기에 붙여넣으세요"></textarea>
     ${kind === 'stay' ? '<p class="hint cap-tip">숙소 페이지의 <b>객실 정보·취소 정책·체크인 시간</b> 부분을 2~3장 캡처해서 한 번에 골라 주세요. 여러 번 나눠 올려도 합쳐서 읽어요.</p>' : ''}
@@ -986,6 +986,9 @@ function captureBox(kind) {
 function bindCapture(f, hooks) {
   const out = $('.cap-out', f), ta = $('.cap-text', f);
   let shots = '';
+  // 마지막으로 누른 방법(스크린샷 / 붙여넣기) 버튼만 진하게 표시
+  const pick = (btn) => [$('.cap-shot', f), $('.cap-paste', f)].forEach((b) => b.classList.toggle('dark', b === btn));
+  $('.cap-shot', f).addEventListener('click', () => pick($('.cap-shot', f)));
   const show = (text, src) => {
     const stay = hooks.stay ? findStayInfo(text) : null, link0 = findLinkInfo(text);
     const ctx = { ...(stay || {}), ...(link0 || {}) }; // 링크의 날짜·인원이 가장 정확
@@ -1024,6 +1027,7 @@ function bindCapture(f, hooks) {
     e.target.value = '';
   });
   $('.cap-paste', f).addEventListener('click', async () => {
+    pick($('.cap-paste', f));
     try { const t = await navigator.clipboard.readText(); if (t?.trim()) { ta.value = t; ta.hidden = false; show([t, shots].join('\n'), '복사한 글에서 찾은 정보예요.'); return; } } catch {}
     ta.hidden = false; ta.focus();
   });
